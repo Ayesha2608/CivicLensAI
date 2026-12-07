@@ -1,0 +1,5 @@
+# Optional B4 runtime. Resolve and lock versions during final online setup.
+-r requirements.txt
+langchain-core>=0.3,<2
+langgraph>=0.2,<2
+chromadb>=1,<2

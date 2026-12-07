@@ -1,0 +1,8 @@
+import {useEffect,useState} from 'react';
+import {api,Incident} from './api';
+import {Generation} from './IntelligencePage';
+export function ApprovedMedia({evidence,revision}:{evidence:Incident['evidence'];revision:number}){
+ const [items,setItems]=useState<{id:string;filename:string}[]>([]),[selected,setSelected]=useState<string[]>([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[retry,setRetry]=useState(0);
+ useEffect(()=>{const controller=new AbortController();setLoading(true);setError('');setItems([]);setSelected([]);Promise.all(evidence.map(async file=>{const rows=await api<Generation[]>('/evidence/'+file.id+'/analyses?limit=20',{signal:controller.signal});return rows.filter(row=>row.status==='approved').map(row=>({id:row.id,filename:file.filename}));})).then(rows=>{if(!controller.signal.aborted)setItems(rows.flat());}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();},[evidence,revision,retry]);
+ return <div><h3>Approved evidence (optional)</h3><p>Select up to five reviewed analyses from the latest twenty per file.</p>{loading?<p role="status">Loading approved evidence…</p>:error?<div className="error" role="alert">{error}<button type="button" onClick={()=>setRetry(v=>v+1)}>Retry</button></div>:!items.length?<p>No approved analyses available.</p>:items.map(item=><label className="op-check" key={item.id}><input type="checkbox" name="media_ids" value={item.id} checked={selected.includes(item.id)} disabled={!selected.includes(item.id)&&selected.length>=5} onChange={e=>setSelected(ids=>e.target.checked?[...ids,item.id]:ids.filter(id=>id!==item.id))}/>{item.filename} · {item.id.slice(0,8)}</label>)}</div>;
+}

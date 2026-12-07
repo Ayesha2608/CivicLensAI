@@ -1,0 +1,67 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-civiclens}
+      POSTGRES_USER: ${POSTGRES_USER:-civiclens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  api:
+    build:
+      context: ./backend
+      args:
+        INSTALL_AI: ${INSTALL_AI:-false}
+        INSTALL_ADMIN: ${INSTALL_ADMIN:-false}
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-}
+      CIVICLENS_ALLOWED_ORIGINS: ${CIVICLENS_ALLOWED_ORIGINS:-}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: ${POSTGRES_USER:-civiclens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-development-only}
+      POSTGRES_DB: ${POSTGRES_DB:-civiclens}
+      AI_MODE: ${AI_MODE:-disabled}
+      AI_PROVIDER: ${AI_PROVIDER:-groq}
+      AI_CHAT_MODEL: ${AI_CHAT_MODEL:-}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_SPEECH_MODEL: ${AI_SPEECH_MODEL:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      HF_TOKEN: ${HF_TOKEN:-}
+      CHROMA_PATH: /data/chroma
+      KNOWLEDGE_RETRIEVAL: ${KNOWLEDGE_RETRIEVAL:-semantic}
+      CHROMA_EMBEDDING_CACHE: /data/embedding-models
+      CREWAI_STORAGE_DIR: /data/crew
+      CREWAI_TELEMETRY_DISABLED: 'true'
+      CREWAI_TRACING_ENABLED: 'false'
+      OTEL_SDK_DISABLED: 'true'
+      CIVICLENS_LANGSMITH_EXPORT: ${CIVICLENS_LANGSMITH_EXPORT:-false}
+      CIVICLENS_LANGSMITH_STAGES: ${CIVICLENS_LANGSMITH_STAGES:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-}
+      UPLOAD_DIR: /data/uploads
+    ports: ['127.0.0.1:${API_PORT:-8001}:8000']
+    volumes: [evidence_data:/data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    ports: ['127.0.0.1:5173:80']
+    depends_on: [api]
+volumes:
+  postgres_data:
+  evidence_data:

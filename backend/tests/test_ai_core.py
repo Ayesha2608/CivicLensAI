@@ -1,0 +1,107 @@
+"""Isolated protocol fixtures, never application knowledge or runtime mock mode."""
+import json
+import httpx
+import pytest
+from app.ai.providers import ProviderClient,ProviderError
+from app.ai.settings import AISettings
+from app.ai.knowledge import split_text,lexical_embedding
+from app.ai.workflow import validate_draft,DraftError
+
+def settings(**changes):
+    return AISettings(mode='live',provider='groq',api_key='test-transport-only',chat_model='test-model',**changes)
+
+def test_provider_sends_authenticated_real_protocol_and_validates_json():
+    def handle(request):
+        assert request.url==httpx.URL('https://api.groq.com/openai/v1/chat/completions')
+        assert request.headers['authorization']=='Bearer test-transport-only'
+        payload=json.loads(request.content)
+        assert payload['model']=='test-model'
+        assert payload['response_format']=={'type':'json_object'}
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"sufficient":true}'}}],'usage':{'total_tokens':12}})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        result=ProviderClient(settings(),transport).chat([{'role':'user','content':'Protocol fixture'}])
+    assert result.content=={'sufficient':True}
+    assert result.usage=={'total_tokens':12}
+
+
+def test_groq_oss_uses_requested_strict_schema_and_bounded_output():
+    schema={'type':'object','properties':{'summary':{'type':'string'}},'required':['summary'],'additionalProperties':False}
+    def handle(request):
+        payload=json.loads(request.content)
+        assert payload['max_tokens']==4096 and payload['reasoning_effort']=='low'
+        assert payload['include_reasoning'] is False
+        assert payload['response_format']['json_schema']['schema']==schema
+        assert payload['response_format']['json_schema']['strict'] is True
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"summary":"Protocol check"}'}}]})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        provider=ProviderClient(AISettings(mode='live',api_key='test-only',chat_model='openai/gpt-oss-20b'),transport)
+        assert provider.chat([],schema=schema).content['summary']=='Protocol check'
+
+@pytest.mark.parametrize('status',[401,429,500])
+def test_provider_errors_do_not_expose_upstream_content(status):
+    with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(status,text='secret upstream response'))) as transport:
+        with pytest.raises(ProviderError) as error:
+            ProviderClient(settings(),transport).chat([])
+    assert 'secret' not in str(error.value)
+
+def test_provider_rejects_malformed_json_and_no_network_without_key():
+    with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(200,json={'choices':[{'message':{'content':'not JSON'}}]}))) as transport:
+        with pytest.raises(ProviderError):
+            ProviderClient(settings(),transport).chat([])
+    with pytest.raises(ValueError):
+        ProviderClient(AISettings(mode='live',provider='groq',chat_model='test-model')).chat([])
+
+def test_chunks_retain_exact_offsets_and_embeddings_use_real_words():
+    content='Temporary protocol fixture text. '*100
+    chunks=split_text(content)
+    assert all(content[c['start']:c['end']]==c['text'] for c in chunks)
+    assert chunks[0]['start']==0 and chunks[-1]['end']==len(content)
+    assert lexical_embedding('road drainage')==lexical_embedding('road drainage')
+    assert lexical_embedding('road drainage')!=lexical_embedding('lighting')
+
+def test_citations_must_reference_retrieved_chunks_and_verbatim_text():
+    chunk={'id':'fixture-chunk','text':'This temporary test passage contains no municipal policy.','source_id':'fixture-doc','title':'Test fixture','source_url':'https://example.org/test','revision':'test','start':0,'end':57}
+    raw={'category':'roads','priority':'unassessed','explanation':'Fixture explanation','citations':[{'chunk_id':'fixture-chunk','quote':'This temporary test passage'}]}
+    result=validate_draft(raw,[chunk])
+    assert result['citations'][0]['source_id']=='fixture-doc'
+    with pytest.raises(DraftError):
+        validate_draft(raw|{'citations':[{'chunk_id':'invented','quote':'This temporary test passage'}]},[chunk])
+    with pytest.raises(DraftError):
+        validate_draft(raw|{'citations':[{'chunk_id':'fixture-chunk','quote':'An invented policy passage'}]},[chunk])
+    with pytest.raises(DraftError):
+        validate_draft(raw|{'citations':[]},[chunk])
+
+def test_huggingface_uses_router_and_no_credential_leaks_in_settings():
+    config=AISettings(mode='live',provider='huggingface',api_key='transport-secret',chat_model='selected-test-model')
+    assert 'transport-secret' not in repr(config)
+    def handle(request):
+        assert request.url==httpx.URL('https://router.huggingface.co/v1/chat/completions')
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{}'}}]})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        assert ProviderClient(config,transport).chat([]).content=={}
+
+def test_groq_speech_and_vision_transport_contracts():
+    def handle(request):
+        if request.url.path.endswith('/audio/transcriptions'):
+            assert b'evidence.wav' in request.content
+            return httpx.Response(200,json={'text':'Isolated transport transcription'})
+        payload=json.loads(request.content)
+        assert payload['model']=='vision-test-model'
+        assert payload['messages'][1]['content'][1]['image_url']['url'].startswith('data:image/jpeg;base64,')
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"summary":"Isolated protocol observation","limitations":["Not real analysis"]}'}}]})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        provider=ProviderClient(settings(speech_model='speech-test-model',vision_model='vision-test-model'),transport)
+        assert provider.transcribe(b'transport-fixture').content['text']=='Isolated transport transcription'
+        assert provider.inspect_image(b'transport-fixture','image/jpeg').content['limitations']==['Not real analysis']
+
+def test_retrieval_refinement_is_bounded_and_empty_evidence_never_calls_model():
+    from app.ai.workflow import AssessmentNodes
+    from app.ai.providers import ProviderResult
+    def forbidden(_):raise AssertionError('No model call without passages')
+    empty=AssessmentNodes(lambda *_:[],forbidden)
+    state={'query':'Test query','jurisdiction':'test','attempts':0,'observation':'Test observation'}
+    state.update(empty.retrieve_node(state));state.update(empty.evaluate_node(state))
+    assert empty.route(state)=='finish'
+    nodes=AssessmentNodes(lambda *_:[{'id':'test','text':'Test passage'}],lambda _:ProviderResult({'sufficient':False,'refined_query':'refined words','reason':'Needs more evidence'},{}))
+    state.update(nodes.retrieve_node(state));state.update(nodes.evaluate_node(state))
+    assert state['attempts']==2 and nodes.route(state)=='finish'

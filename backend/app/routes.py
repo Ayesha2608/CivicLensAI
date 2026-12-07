@@ -1,0 +1,107 @@
+from typing import Literal
+from sqlalchemy import case
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import select, func, or_
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
+from .models import Incident, LifecycleEvent
+from .schemas import IncidentCreate, IncidentOut, IncidentPage, Transition, Source, Status
+from .auth import current_user, staff
+from .database import session
+from .models import User
+from .operations_models import WorkOrder
+from .operations_schemas import Category
+
+router = APIRouter()
+TRANSITIONS = {'submitted':{'triaged','rejected'}, 'triaged':{'approved','assigned','rejected'}, 'approved':{'assigned','triaged','rejected'}, 'assigned':{'in_progress','triaged'}, 'in_progress':{'resolved','triaged'}, 'resolved':{'triaged'}, 'rejected':{'triaged'}}
+
+def find(db, incident_id, user):
+    incident = db.get(Incident,incident_id)
+    if incident is None or (user.role=='citizen' and incident.owner_id!=user.id):
+        raise HTTPException(404,'Incident not found')
+    return incident
+
+def commit(db):
+    try:
+        db.commit()
+    except StaleDataError:
+        db.rollback()
+        raise HTTPException(409,'Incident changed; reload before retrying')
+
+@router.get('/health')
+def health(request: Request,db: Session = Depends(session)):
+    db.execute(select(1))
+    return {'status':'ok','ai_mode':request.app.state.ai_settings.mode}
+
+@router.post('/incidents', response_model=IncidentOut, status_code=201)
+def create(data: IncidentCreate, db: Session = Depends(session), user: User=Depends(current_user)):
+    if data.source=='inspection' and user.role=='citizen':
+        raise HTTPException(403,'Staff access required for inspections')
+    incident = Incident(**data.model_dump(),owner_id=user.id)
+    incident.events.append(LifecycleEvent(status='submitted',reason='Submitted for human review',actor_id=user.id))
+    db.add(incident)
+    commit(db)
+    return incident
+
+@router.get('/incidents', response_model=IncidentPage)
+def listing(source: Source | None = None, status: Status | None = None, category: Category | None=None, q: str | None=Query(None,min_length=1,max_length=160), priority: Literal['unassessed','low','medium','high'] | None=None, limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0), db: Session = Depends(session), user: User=Depends(current_user)):
+    query = select(Incident)
+    if user.role=='citizen':
+        query=query.where(Incident.owner_id==user.id)
+    if source:
+        query = query.where(Incident.source == source)
+    if status:
+        query = query.where(Incident.status == status)
+    if category:
+        query=query.where(Incident.category==category)
+    if priority:
+        raw=Incident.assessment['priority'].as_string()
+        query=query.where(case((raw.in_(['low','medium','high']),raw),else_='unassessed')==priority)
+    if q:
+        query=query.where(or_(Incident.title.icontains(q,autoescape=True),Incident.description.icontains(q,autoescape=True)))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    return {'items':db.scalars(query.order_by(Incident.created_at.desc(),Incident.id).offset(offset).limit(limit)).all(),'total':total,'offset':offset,'limit':limit}
+
+@router.get('/incidents/geojson')
+def geojson(db: Session = Depends(session), user: User=Depends(staff)):
+    rows = db.scalars(select(Incident).order_by(Incident.created_at.desc()).limit(1000)).all()
+    return {'type':'FeatureCollection','features':[{'type':'Feature','geometry':{'type':'Point','coordinates':[i.longitude,i.latitude]},'properties':{'id':i.id,'title':i.title,'status':i.status}} for i in rows], 'limit':1000}
+
+@router.get('/incidents/{incident_id}', response_model=IncidentOut)
+def detail(incident_id: str, db: Session = Depends(session), user: User=Depends(current_user)):
+    return find(db,incident_id,user)
+
+@router.patch('/incidents/{incident_id}/lifecycle', response_model=IncidentOut)
+def transition(incident_id: str, data: Transition, db: Session = Depends(session), user: User=Depends(staff)):
+    incident = find(db,incident_id,user)
+    if incident.version != data.version:
+        raise HTTPException(409,'Incident changed; reload before retrying')
+    if data.status not in TRANSITIONS[incident.status]:
+        raise HTTPException(409,'Invalid lifecycle transition')
+    if data.status in ('resolved','rejected') and db.scalar(select(WorkOrder.id).where(WorkOrder.incident_id==incident.id,WorkOrder.status.in_(['planned','in_progress'])).limit(1)):
+        raise HTTPException(409,'Complete or cancel open work orders before closing the incident')
+    if data.status == 'assigned' and not data.assignee:
+        raise HTTPException(422,'An assignee is required')
+    events=incident.events  # Avoid an implicit flush outside the guarded commit.
+    previous_assignee = incident.assignee
+    incident.status = data.status
+    if data.status == 'triaged':
+        incident.assignee = None
+    elif data.assignee:
+        incident.assignee = data.assignee
+    events.append(LifecycleEvent(status=data.status,reason=data.reason, previous_assignee=previous_assignee, assignee=incident.assignee,actor_id=user.id))
+    commit(db)
+    return incident
+
+def counts(db):
+    return dict(db.execute(select(Incident.status,func.count()).group_by(Incident.status)).all())
+
+@router.get('/dashboard')
+def dashboard(db: Session = Depends(session), user: User=Depends(staff)):
+    statuses = counts(db)
+    total = sum(statuses.values())
+    return {'total':total,'open':total-statuses.get('resolved',0)-statuses.get('rejected',0),'awaiting_review':statuses.get('submitted',0),'resolved':statuses.get('resolved',0),'by_status':statuses,'by_source':dict(db.execute(select(Incident.source,func.count()).group_by(Incident.source)).all())}
+
+@router.get('/intelligence')
+def intelligence(request: Request, db: Session = Depends(session), user: User=Depends(staff)):
+    raise HTTPException(503,'Administrative AI is unavailable: real intelligence adapters have not been configured. Database totals are available at /api/dashboard.')

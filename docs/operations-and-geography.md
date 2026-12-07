@@ -1,0 +1,57 @@
+# B3 operations and geography API
+
+All endpoints below require an authenticated staff/admin account. Register a real account and grant the appropriate role using the B2 guide. No data is preloaded.
+
+## Inspections
+
+`POST /api/inspections/batches` accepts an `items` array of 1–50 observations and a required UUID `Idempotency-Key` header. Each observation includes `title`, `findings`, `latitude`, `longitude`, timezone-aware `observed_at`, and `condition` (`needs_attention`, `no_issue_found`, `unable_to_assess`). `category` defaults to `unclassified` and is a human-supplied classification.
+
+Choose one association:
+
+- Leave `incident_id` empty and `create_incident` false to record a standalone inspection.
+- Supply `incident_id` and leave `create_incident` false to inspect an existing issue without changing it.
+- Set `create_incident` true for a `needs_attention` observation to create a new inspection-sourced incident awaiting review.
+
+Observation times cannot be in the future or lack a timezone. A batch commits all observations and newly requested incidents together; an invalid link rolls the whole transaction back. Repeating the same key and payload for the same staff member returns the existing batch. Different content under that key returns 409. The overall JSON request limit is 64 KiB, even when a batch has fewer than 50 observations.
+
+Use `GET /api/inspections` (optional `incident_id`, `limit`, `offset`) and `GET /api/inspections/{id}` to retrieve actual observations. For linked incidents, attach images/WAV through the existing evidence endpoint. Standalone inspection media and AI vision interpretation are not implemented here.
+
+## Maintenance work orders
+
+`POST /api/incidents/{id}/work-orders` requires `title`, `instructions`, and the `assignee_id` of a registered staff/admin user. `due_at` is an optional timezone-aware deadline supplied by the operator; no SLA is invented. Incident status must be `triaged`, `assigned`, or `in_progress`.
+
+`GET /api/work-orders` supports `incident_id`, `assignee_id`, `status`, `overdue`, `limit` and `offset`. Overdue means an explicitly supplied deadline is past and the work remains planned/in progress. Records without deadlines are not treated as overdue. `GET /api/work-orders/{id}` includes event history.
+
+`PATCH /api/work-orders/{id}` requires target `status`, a human `note`, and the current `version`. Allowed changes are planned → in_progress/cancelled and in_progress → completed/cancelled. Completed/cancelled orders cannot be reopened. An optional new `assignee_id` can reassign an open order while retaining the same status. Every event preserves actor, prior/resulting assignee, note and timestamp.
+
+Creating a work order increments the parent incident version to participate in concurrent-close checks. Re-fetch the incident before its next lifecycle update. An incident cannot be resolved/rejected until all its orders are completed/cancelled. Completing work does not automatically resolve the incident; a staff decision still closes it. Legacy incident `assignee` remains a descriptive team label; work-order `assignee_id` is a validated account reference.
+
+## Classification and search
+
+`PATCH /api/incidents/{id}/classification` requires `category`, `reason`, and current `version`. Allowed categories: `unclassified`, `roads`, `drainage`, `waste`, `lighting`, `other`. This is recorded as a human action with old/new values in the audit table, not an AI assessment.
+
+`GET /api/incidents` adds `category` and literal case-insensitive `q` search over title/description to the existing source/status/pagination filters. Citizens remain restricted to their own records. SQL wildcard characters in `q` are treated literally.
+
+## Geographic queries
+
+`GET /api/geography/nearby` requires latitude/longitude. Optional fields: `radius_m` (1–50,000; default 500), `category`, `status`, `limit` (1–100) and `offset`. It returns distances in metres, matching total before pagination, and records sorted by distance then ID. Zero coordinates, poles and international-date-line proximity are supported.
+
+PostgreSQL code uses the generated PostGIS geography column, `ST_DWithin` for filtering and `ST_Distance` for spheroidal distance. SQLite registers a haversine distance function for local development. Responses expose `distance_method` as `postgis_spheroid` or `spherical_haversine`; the fallback is not identical to a spheroid calculation and does not verify PostGIS execution. PostgreSQL/Docker runtime verification remains outstanding.
+
+## Duplicate suggestions and review
+
+`GET /api/incidents/{id}/duplicate-candidates` uses radius (default 250 m, max 5,000 m), recent creation (`days`, default 30, max 365), and category equality when the source incident is classified. It excludes the source incident and resolved/rejected candidates. An unclassified source searches all categories. Limits/offsets work as in nearby queries.
+
+These are proximity/category suggestions only: no embeddings, language similarity, confidence score or proven duplication is asserted. Previously reviewed pairs may still appear; consult review history. Staff may review a pair outside the suggestion window using `POST /api/incidents/{id}/duplicate-reviews` with `candidate_id`, `decision` (`confirmed` or `distinct`) and `reason`. Self-links and missing incidents are rejected. `GET` on the same endpoint retrieves paginated review history (array, bounded by limit/offset). Reviews do not merge, delete or change incident status.
+
+## Analytics
+
+`GET /api/analytics/summary` accepts optional timezone-aware `since` and `until`; default window is the last 30 days. Maximum window is 366 days; start must precede end. The window uses incident creation time, inclusive start and exclusive end, normalized to UTC.
+
+When `until` is omitted, the returned upper bound is one microsecond beyond the captured clock tick so a just-created record at that tick is included. Explicit upper bounds remain exclusive.
+
+Returns total records, counts by current status/category/source, and observed daily creation counts. These are current database aggregates, not historical status snapshots, forecasts or AI recommendations. Empty datasets return zero and empty groups. No trends or hotspots are manufactured.
+
+## Remaining boundaries
+
+No scheduling, municipal dispatch, notifications, advanced clustering, semantic duplicate matching or geocoding service is connected. Coordinates are validated numerically but are not independently verified against an address. Operational deadlines and inspection findings are user-supplied. PostgreSQL/PostGIS and deployment load testing remain acceptance work.

@@ -1,0 +1,179 @@
+from uuid import uuid4
+import pytest
+from fastapi.testclient import TestClient
+from app.main import create_app
+from tests.helpers import authenticate_staff
+
+@pytest.fixture
+def client(tmp_path):
+    with TestClient(create_app(f"sqlite:///{tmp_path/'operations.db'}",tmp_path/'uploads')) as c:
+        authenticate_staff(c)
+        yield c
+
+def incident(c,latitude=0,longitude=0):
+    response=c.post('/api/incidents',json={'title':'Temporary test incident','description':'An isolated regression fixture','source':'citizen','latitude':latitude,'longitude':longitude})
+    assert response.status_code==201
+    return response.json()
+
+def observation(**changes):
+    return {'title':'Temporary inspection','findings':'An isolated field test observation','latitude':0,'longitude':0,
+            'observed_at':'2026-01-01T00:00:00Z','condition':'needs_attention','create_incident':True,'category':'roads'}|changes
+
+def test_batch_creates_only_requested_incidents_and_is_idempotent(client):
+    payload={'items':[observation(),observation(create_incident=False,condition='no_issue_found')]}
+    headers={'Idempotency-Key':str(uuid4())}
+    first=client.post('/api/inspections/batches',json=payload,headers=headers)
+    assert first.status_code==201
+    assert len(first.json()['items'])==2
+    assert first.json()['items'][1]['incident_id'] is None
+    assert client.get('/api/incidents').json()['total']==1
+    repeat=client.post('/api/inspections/batches',json=payload,headers=headers)
+    assert repeat.json()['id']==first.json()['id']
+    assert client.get('/api/inspections').json()['total']==2
+    assert client.post('/api/inspections/batches',json={'items':[observation(title='Changed')]},headers=headers).status_code==409
+
+def test_batch_is_atomic_and_future_observations_are_rejected(client):
+    payload={'items':[observation(),observation(incident_id=str(uuid4()),create_incident=False)]}
+    assert client.post('/api/inspections/batches',json=payload,headers={'Idempotency-Key':str(uuid4())}).status_code==404
+    assert client.get('/api/incidents').json()['total']==0
+    assert client.get('/api/inspections').json()['total']==0
+    assert client.post('/api/inspections/batches',json={'items':[observation(observed_at='2100-01-01T00:00:00Z')]},headers={'Idempotency-Key':str(uuid4())}).status_code==422
+
+def test_work_order_lifecycle_versioning_and_incident_resolution_guard(client):
+    record=incident(client); base='/api/incidents/'+record['id']
+    staff_id=client.get('/api/auth/me').json()['id']
+    payload={'title':'Test maintenance','instructions':'Inspect and repair as appropriate','assignee_id':staff_id,'due_at':'2027-01-01T00:00:00Z'}
+    assert client.post(base+'/work-orders',json=payload).status_code==409
+    assert client.patch(base+'/lifecycle',json={'status':'triaged','reason':'Reviewed test','version':1}).status_code==200
+    order=client.post(base+'/work-orders',json=payload)
+    assert order.status_code==201
+    url='/api/work-orders/'+order.json()['id']
+    assert client.patch(url,json={'status':'completed','note':'Cannot skip start','version':1}).status_code==409
+    assert client.patch(url,json={'status':'in_progress','note':'Work started','version':1}).status_code==200
+    assert client.patch(url,json={'status':'completed','note':'Stale update','version':1}).status_code==409
+    assert client.get(base).json()['version']==3  # Creating work participates in incident concurrency checks.
+    assert client.patch(base+'/lifecycle',json={'status':'assigned','assignee':'Test team','reason':'Allocate work','version':3}).status_code==200
+    assert client.patch(base+'/lifecycle',json={'status':'in_progress','reason':'Work underway','version':4}).status_code==200
+    assert client.patch(base+'/lifecycle',json={'status':'resolved','reason':'Premature closure','version':5}).status_code==409
+    done=client.patch(url,json={'status':'completed','note':'Work verified complete','version':2})
+    assert done.status_code==200
+    assert len(done.json()['events'])==3
+    assert client.patch(base+'/lifecycle',json={'status':'resolved','reason':'Verified and closed','version':5}).status_code==200
+
+def test_work_orders_require_real_staff_assignees(client):
+    record=incident(client)
+    client.patch('/api/incidents/'+record['id']+'/lifecycle',json={'status':'triaged','reason':'Reviewed','version':1})
+    assert client.post('/api/incidents/'+record['id']+'/work-orders',json={'title':'Test maintenance','instructions':'Test instructions','assignee_id':str(uuid4())}).status_code==422
+
+def test_nearby_queries_count_before_pagination_and_handle_antimeridian(client):
+    a=incident(client,0,179.999);b=incident(client,0,-179.999);incident(client,0,170)
+    result=client.get('/api/geography/nearby',params={'latitude':0,'longitude':180,'radius_m':500,'limit':1}).json()
+    assert result['total']==2
+    assert len(result['items'])==1
+    assert 100<result['items'][0]['distance_m']<125
+    assert result['distance_method']=='spherical_haversine'
+    second=client.get('/api/geography/nearby',params={'latitude':0,'longitude':180,'radius_m':500,'offset':1}).json()
+    assert {result['items'][0]['incident']['id'],second['items'][0]['incident']['id']}=={a['id'],b['id']}
+    assert client.get('/api/geography/nearby',params={'latitude':91,'longitude':0}).status_code==422
+
+def test_classification_filters_and_duplicate_review_are_human_decisions(client):
+    a=incident(client); b=incident(client,0,0.001);incident(client,0,10)
+    for row in (a,b):
+        assert client.patch('/api/incidents/'+row['id']+'/classification',json={'category':'roads','reason':'Manual test classification','version':1}).status_code==200
+    assert client.get('/api/incidents',params={'category':'roads'}).json()['total']==2
+    assert client.get('/api/incidents',params={'q':'%'}).json()['total']==0
+    result=client.get('/api/incidents/'+a['id']+'/duplicate-candidates').json()
+    assert [item['incident']['id'] for item in result['items']]==[b['id']]
+    review=client.post('/api/incidents/'+a['id']+'/duplicate-reviews',json={'candidate_id':b['id'],'decision':'distinct','reason':'Two separate observations'})
+    assert review.status_code==201
+    assert client.get('/api/incidents').json()['total']==3
+    assert client.post('/api/incidents/'+a['id']+'/duplicate-reviews',json={'candidate_id':a['id'],'decision':'confirmed','reason':'Self link invalid'}).status_code==422
+
+def test_analytics_are_actual_counts_and_validate_windows(client):
+    assert client.get('/api/analytics/summary').json()['total']==0
+    incident(client)
+    result=client.get('/api/analytics/summary').json()
+    assert result['total']==1
+    assert result['by_source']=={'citizen':1}
+    assert sum(row['count'] for row in result['daily'])==1
+    assert client.get('/api/analytics/summary',params={'since':'2026-02-01T00:00:00Z','until':'2026-01-01T00:00:00Z'}).status_code==422
+
+def test_new_operations_are_staff_only(client):
+    data={'username':'isolated-citizen','password':'Temporary fixture password 924!'}
+    assert client.post('/api/auth/register',json=data).status_code==201
+    token=client.post('/api/auth/login',json=data).json()['access_token']
+    headers={'Authorization':'Bearer '+token}
+    for endpoint in ['/api/inspections','/api/work-orders','/api/analytics/summary','/api/geography/nearby?latitude=0&longitude=0']:
+        assert client.get(endpoint,headers=headers).status_code==403
+
+
+def test_existing_incident_inspection_link_does_not_create_another_incident(client):
+    record=incident(client)
+    data={'items':[observation(incident_id=record['id'],create_incident=False)]}
+    result=client.post('/api/inspections/batches',json=data,headers={'Idempotency-Key':str(uuid4())})
+    assert result.status_code==201
+    assert result.json()['items'][0]['incident_id']==record['id']
+    assert client.get('/api/incidents').json()['total']==1
+    assert client.get('/api/inspections',params={'incident_id':record['id']}).json()['total']==1
+    assert client.get('/api/inspections/'+result.json()['items'][0]['id']).status_code==200
+
+
+@pytest.mark.parametrize('entry',[
+    observation(condition='no_issue_found'),
+    observation(incident_id=str(uuid4())),
+    observation(observed_at='2026-01-01T00:00:00'),
+    observation(latitude=float('inf')),
+])
+def test_invalid_observations_are_rejected(client,entry):
+    # JSON cannot encode infinity; send the nonfinite numeric literal explicitly.
+    if entry['latitude']==float('inf'):
+        import json
+        response=client.post('/api/inspections/batches',content=json.dumps({'items':[entry]}),headers={'Idempotency-Key':str(uuid4()),'Content-Type':'application/json'})
+    else:
+        response=client.post('/api/inspections/batches',json={'items':[entry]},headers={'Idempotency-Key':str(uuid4())})
+    assert response.status_code==422
+    assert client.get('/api/inspections').json()['total']==0
+
+
+def test_overdue_orders_exclude_cancelled_work(client):
+    record=incident(client);base='/api/incidents/'+record['id']
+    client.patch(base+'/lifecycle',json={'status':'triaged','reason':'Reviewed','version':1})
+    staff_id=client.get('/api/auth/me').json()['id']
+    result=client.post(base+'/work-orders',json={'title':'Overdue fixture','instructions':'Temporary maintenance instructions','assignee_id':staff_id,'due_at':'2000-01-01T00:00:00Z'})
+    assert result.status_code==201
+    assert client.get('/api/work-orders',params={'overdue':True}).json()['total']==1
+    assert client.patch('/api/work-orders/'+result.json()['id'],json={'status':'cancelled','version':1,'note':'Work no longer required'}).status_code==200
+    assert client.get('/api/work-orders',params={'overdue':True}).json()['total']==0
+    assert client.patch('/api/work-orders/'+result.json()['id'],json={'status':'in_progress','version':2,'note':'Cannot reopen terminal work'}).status_code==409
+
+
+def test_analytics_honor_explicit_utc_window(client):
+    from app.models import Incident
+    record=incident(client)
+    with client.app.state.sessions() as db:
+        db.get(Incident,record['id']).created_at='2026-01-01T00:00:00+00:00';db.commit()
+    assert client.get('/api/analytics/summary',params={'since':'2026-01-01T05:00:00+05:00','until':'2026-01-02T00:00:00Z'}).json()['total']==1
+    assert client.get('/api/analytics/summary',params={'since':'2025-12-31T00:00:00Z','until':'2026-01-01T00:00:00Z'}).json()['total']==0
+
+
+def test_classification_stale_version_and_closed_candidate_exclusion(client):
+    record=incident(client);candidate=incident(client)
+    url='/api/incidents/'+record['id']
+    assert client.patch(url+'/classification',json={'category':'roads','reason':'Human reviewed category','version':1}).status_code==200
+    assert client.patch(url+'/classification',json={'category':'waste','reason':'Old version','version':1}).status_code==409
+    client.patch('/api/incidents/'+candidate['id']+'/lifecycle',json={'status':'rejected','reason':'Invalid observation','version':1})
+    assert client.get(url+'/duplicate-candidates').json()['total']==0
+
+def test_default_analytics_includes_records_on_the_current_clock_tick(client,monkeypatch):
+    from datetime import datetime,timezone
+    from app.models import Incident
+    instant=datetime(2026,1,1,12,tzinfo=timezone.utc)
+    class FrozenDateTime:
+        @staticmethod
+        def now(_):return instant
+    record=incident(client)
+    with client.app.state.sessions() as db:
+        db.get(Incident,record['id']).created_at=instant.isoformat();db.commit()
+    monkeypatch.setattr('app.operations.datetime',FrozenDateTime)
+    assert client.get('/api/analytics/summary').json()['total']==1
+    assert client.get('/api/analytics/summary',params={'until':instant.isoformat()}).json()['total']==0

@@ -1,0 +1,18 @@
+export type Status='submitted'|'triaged'|'approved'|'assigned'|'in_progress'|'resolved'|'rejected';
+export type User={id:string;username:string;role:'citizen'|'staff'|'admin';created_at:string};
+export type Incident={id:string;title:string;description:string;source:'citizen'|'inspection';latitude:number;longitude:number;location_confidence?:string;status:Status;category:string;assignee:string|null;version:number;created_at:string;assessment:null|{category:string;priority:string;explanation:string};events:{id:string;status:Status;reason:string;created_at:string}[];evidence:{id:string;filename:string;media_type:string;size:number;processing_status:string}[]};
+export type Dashboard={total:number;open:number;awaiting_review:number;resolved:number;by_status:Record<string,number>;by_source:Record<string,number>};
+export type Page={items:Incident[];total:number;offset:number;limit:number};
+const transitions:Record<Status,Status[]>={submitted:['triaged','rejected'],triaged:['approved','assigned','rejected'],approved:['assigned','triaged','rejected'],assigned:['in_progress','triaged'],in_progress:['resolved','triaged'],resolved:['triaged'],rejected:['triaged']};
+export const nextStatuses=(status:Status)=>transitions[status];
+export const label=(value:string)=>value.replaceAll('_',' ');
+let token='';
+try{token=sessionStorage.getItem('civiclens.session')||'';}catch{}
+export const hasSession=()=>!!token;
+export function setSession(value:string){token=value;try{if(value)sessionStorage.setItem('civiclens.session',value);else sessionStorage.removeItem('civiclens.session');}catch{}}
+export class ApiError extends Error {constructor(message:string,public status:number){super(message);}}
+export function errorMessage(data:unknown):string{const detail=(data as {detail?:unknown})?.detail;if(typeof detail==='string')return detail;if(Array.isArray(detail))return detail.map(d=>d.msg).join('; ');if(detail&&typeof detail==='object'&&'code' in detail){const failure=detail as {code:string;run_id?:string;analysis_id?:string;report_id?:string};return label(failure.code)+'. Refresh the record to review this request'+(failure.run_id||failure.analysis_id||failure.report_id?' ('+(failure.run_id||failure.analysis_id||failure.report_id)+')':'')+'.';}return 'The request could not be completed. Please try again.';}
+export async function request(path:string,init:RequestInit={}):Promise<Response>{const headers=new Headers(init.headers);if(token)headers.set('Authorization','Bearer '+token);let response:Response;try{response=await fetch((import.meta.env.VITE_API_BASE_URL||'/api').replace(/\/$/,'')+path,{...init,headers,cache:'no-store'});}catch(e){if((e as Error).name==='AbortError')throw e;throw new Error('Cannot reach CivicLens. Check the backend connection and retry.');}if(!response.ok){const data=await response.json().catch(()=>null);if(response.status===401&&!path.startsWith('/auth/login')){setSession('');window.dispatchEvent(new Event('civic-session-expired'));}throw new ApiError(errorMessage(data),response.status);}return response;}
+export async function api<T>(path:string,init?:RequestInit):Promise<T>{const response=await request(path,init);return response.status===204?undefined as T:response.json();}
+export const json=(method:string,body:unknown):RequestInit=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+export const date=(value:string)=>new Intl.DateTimeFormat(undefined,{day:'numeric',month:'short',year:'numeric'}).format(new Date(value));
