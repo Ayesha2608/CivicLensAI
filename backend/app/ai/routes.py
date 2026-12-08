@@ -174,7 +174,8 @@ def review_assessment(run_id: str,data: Review,db: Session=Depends(session),user
         if incident.version!=run.incident_version:raise HTTPException(409,'Incident changed since assessment; request a new run')
         documents=verify_sources(db,run.result);selected_media(db,run.media_ids,incident.id,for_approval=True)
         for document in documents:document.version+=1
-        incident.category=run.result['category']
+        if run.result.get('guidance_scope')!='context':
+            incident.category=run.result['category']
         incident.assessment=run.result|{'mode':'live','requires_human_review':False,'trace_id':run.id,'provider':run.provider,'model':run.model,'approved_by':user.id}
     run.status='approved' if data.decision=='approve' else 'rejected'
     run.reviewer_id=user.id;run.review_note=data.reason;run.reviewed_at=now()

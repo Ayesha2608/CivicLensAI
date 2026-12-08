@@ -19,6 +19,28 @@ def observation(**changes):
     return {'title':'Temporary inspection','findings':'An isolated field test observation','latitude':0,'longitude':0,
             'observed_at':'2026-01-01T00:00:00Z','condition':'needs_attention','create_incident':True,'category':'roads'}|changes
 
+
+def test_description_only_report_waits_for_staff_location_verification(client):
+    payload={'title':'Standing water','description':'Water is blocking the pavement','source':'citizen',
+             'location_description':'Outside the public market'}
+    assert client.post('/api/incidents',json=payload|{'latitude':0}).status_code==422
+    assert client.post('/api/incidents',json=payload|{'location_confirmed':True}).status_code==422
+    response=client.post('/api/incidents',json=payload)
+    assert response.status_code==201,response.text
+    reported=response.json()
+    assert reported['latitude'] is None and reported['longitude'] is None
+    assert reported['location_confidence']=='unverified'
+    path='/api/incidents/'+reported['id']
+    assert client.get('/api/incidents/geojson').json()['features']==[]
+    assert client.get('/api/geography/nearby?latitude=0&longitude=0').json()['total']==0
+    assert client.get(path+'/duplicate-candidates').json()['distance_method']=='location_unverified'
+    verified=client.patch(path+'/location',json={
+        'latitude':0,'longitude':0,'reason':'Verified against the field record','version':reported['version']})
+    assert verified.status_code==200,verified.text
+    assert verified.json()['location_confidence']=='staff_confirmed'
+    assert verified.json()['location_description']==payload['location_description']
+    assert client.get('/api/incidents/geojson').json()['features'][0]['geometry']['coordinates']==[0,0]
+
 def test_batch_creates_only_requested_incidents_and_is_idempotent(client):
     payload={'items':[observation(),observation(create_incident=False,condition='no_issue_found')]}
     headers={'Idempotency-Key':str(uuid4())}

@@ -10,21 +10,29 @@ from sqlalchemy import select, update, delete, case
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .database import session
-from .models import User, AuthSession, RateBucket
+from .models import User, AuthSession, RateBucket, StaffInvitation, AuditRecord
 
 router=APIRouter(prefix='/auth',tags=['Authentication'])
 bearer=HTTPBearer(auto_error=False)
 SESSION_SECONDS=8*60*60
+INVITATION_SECONDS=24*60*60
 
-class Credentials(BaseModel):
+class UsernameInput(BaseModel):
     model_config=ConfigDict(extra='forbid')
     username: str=Field(min_length=3,max_length=64,pattern=r'^[a-zA-Z0-9_.-]+$')
-    password: str=Field(min_length=12,max_length=128)
 
     @field_validator('username')
     @classmethod
     def normalize(cls,value):
         return value.lower()
+
+class Credentials(UsernameInput):
+    password: str=Field(min_length=12,max_length=128)
+
+class InvitationAcceptance(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    token: str=Field(min_length=43,max_length=43,pattern=r'^[A-Za-z0-9_-]+$')
+    password: str=Field(min_length=12,max_length=128)
 
 class UserOut(BaseModel):
     model_config=ConfigDict(from_attributes=True)
@@ -100,6 +108,10 @@ def admin(user: User=Depends(current_user)):
 @router.post('/register',response_model=UserOut,status_code=201)
 def register(data: Credentials, request: Request, db: Session=Depends(session)):
     throttle(db,'register:'+request.client.host,10)
+    if db.scalar(select(StaffInvitation.id).where(StaffInvitation.username==data.username,
+                 StaffInvitation.used_at.is_(None),StaffInvitation.revoked_at.is_(None),
+                 StaffInvitation.expires_at>int(time.time())).limit(1)):
+        raise HTTPException(409,'Username unavailable')
     user=User(username=data.username,password_hash=hash_password(data.password),role='citizen')
     db.add(user)
     try:
@@ -110,6 +122,14 @@ def register(data: Credentials, request: Request, db: Session=Depends(session)):
 
 @router.post('/login',response_model=TokenOut)
 def login(data: Credentials, request: Request, response: Response, db: Session=Depends(session)):
+    return start_session(data,request,response,db)
+
+@router.post('/login/staff',response_model=TokenOut)
+def staff_login(data: Credentials, request: Request, response: Response, db: Session=Depends(session)):
+    return start_session(data,request,response,db,require_staff=True)
+
+
+def start_session(data,request,response,db,require_staff=False):
     throttle(db,'login-ip:'+request.client.host,30)
     throttle(db,'login-user:'+data.username,10)
     user=db.scalar(select(User).where(User.username==data.username))
@@ -118,12 +138,78 @@ def login(data: Credentials, request: Request, response: Response, db: Session=D
         raise HTTPException(401,'Invalid username or password')
     if not verify_password(data.password,user.password_hash):
         raise HTTPException(401,'Invalid username or password')
+    if require_staff and user.role not in ('staff','admin'):
+        raise HTTPException(403,'Staff access required')
     token=secrets.token_urlsafe(32)
     db.execute(delete(AuthSession).where(AuthSession.expires_at<=int(time.time())))
     db.add(AuthSession(token_hash=digest(token),user_id=user.id,expires_at=int(time.time())+SESSION_SECONDS))
     db.commit()
     response.headers['Cache-Control']='no-store'
     return TokenOut(access_token=token)
+
+
+@router.post('/staff-invitations',status_code=201)
+def invite_staff(data: UsernameInput,response: Response,db: Session=Depends(session),actor: User=Depends(admin)):
+    throttle(db,'staff-invite:'+actor.id,20)
+    if db.scalar(select(User.id).where(User.username==data.username)):
+        raise HTTPException(409,'Username unavailable')
+    current=int(time.time())
+    token=secrets.token_urlsafe(32)
+    invite=StaffInvitation(token_hash=digest(token),username=data.username,created_by=actor.id,
+                           expires_at=current+INVITATION_SECONDS)
+    db.add(invite)
+    db.flush()
+    db.add(AuditRecord(actor=actor.id,action='staff_invited',target_id=invite.id,
+                       details={'username':invite.username}))
+    db.commit()
+    response.headers['Cache-Control']='no-store'
+    return {'id':invite.id,'token':token,'expires_at':invite.expires_at}
+
+
+@router.get('/staff-invitations')
+def pending_staff_invitations(db: Session=Depends(session),actor: User=Depends(admin)):
+    query=select(StaffInvitation).where(StaffInvitation.used_at.is_(None),StaffInvitation.revoked_at.is_(None),
+           StaffInvitation.expires_at>int(time.time())).order_by(StaffInvitation.expires_at.desc()).limit(100)
+    return [{'id':invite.id,'username':invite.username,'expires_at':invite.expires_at} for invite in db.scalars(query)]
+
+
+@router.delete('/staff-invitations/{invite_id}',status_code=204)
+def revoke_invitation(invite_id: str,db: Session=Depends(session),actor: User=Depends(admin)):
+    result=db.execute(update(StaffInvitation).where(StaffInvitation.id==invite_id,
+                      StaffInvitation.used_at.is_(None),StaffInvitation.revoked_at.is_(None))
+                      .values(revoked_at=int(time.time())))
+    if result.rowcount!=1:
+        raise HTTPException(404,'Pending invitation unavailable')
+    db.add(AuditRecord(actor=actor.id,action='staff_invitation_revoked',target_id=invite_id,details={}))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post('/accept-staff-invitation',response_model=UserOut,status_code=201)
+def accept_staff_invitation(data: InvitationAcceptance,request: Request,response: Response,db: Session=Depends(session)):
+    throttle(db,'accept-staff-invite:'+request.client.host,15)
+    token_hash=digest(data.token)
+    invite=db.scalar(select(StaffInvitation).where(StaffInvitation.token_hash==token_hash))
+    if invite is None or invite.used_at is not None or invite.revoked_at is not None or invite.expires_at<=int(time.time()):
+        raise HTTPException(400,'Invitation invalid, expired, or already used')
+    password_hash=hash_password(data.password)
+    current=int(time.time())
+    result=db.execute(update(StaffInvitation).where(StaffInvitation.id==invite.id,
+                      StaffInvitation.used_at.is_(None),StaffInvitation.revoked_at.is_(None),
+                      StaffInvitation.expires_at>current).values(used_at=current))
+    if result.rowcount!=1:
+        raise HTTPException(400,'Invitation invalid, expired, or already used')
+    user=User(username=invite.username,password_hash=password_hash,role='staff')
+    db.add(user)
+    try:
+        db.flush()
+        db.add(AuditRecord(actor=user.id,action='staff_invitation_accepted',target_id=invite.id,details={}))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409,'Username unavailable. Ask your administrator for a new invitation.') from None
+    response.headers['Cache-Control']='no-store'
+    return user
 
 @router.get('/me',response_model=UserOut)
 def me(user: User=Depends(current_user)):

@@ -1,6 +1,6 @@
 import {FormEvent,ReactNode,useEffect,useRef,useState} from 'react';
 import {api,json,label} from './api';
-import {batchRequest,KeyedRequest} from './operations';
+import {batchRequest,categories,KeyedRequest} from './operations';
 export function useResource<T>(path:string|null){
  const [data,setData]=useState<T|null>(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
  useEffect(()=>{if(!path){setData(null);setError('');setLoading(false);return;}const controller=new AbortController();setLoading(true);setError('');setData(null);api<T>(path,{signal:controller.signal}).then(value=>{if(!controller.signal.aborted)setData(value);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();},[path,revision]);
@@ -17,6 +17,27 @@ export function Consent(){return <label className="op-check"><input type="checkb
 export function Pager({offset,count,total,onChange}:{offset:number;count:number;total?:number;onChange:(n:number)=>void}){return <div className="op-pager"><button className="button button-outline" disabled={!offset} onClick={()=>onChange(Math.max(0,offset-20))}>Previous</button><span>Page {offset/20+1}{total!==undefined?` · ${total} records`:''}</span><button className="button button-outline" disabled={total===undefined?count<20:offset+20>=total} onClick={()=>onChange(offset+20)}>Next</button></div>;}
 export function Result({value}:{value:unknown}){if(value===null||value===undefined)return <span className="muted">Not available</span>;if(Array.isArray(value))return <ul>{value.map((item,i)=><li key={i}><Result value={item}/></li>)}</ul>;if(typeof value==='object')return <dl className="op-result">{Object.entries(value).map(([key,item])=><div key={key}><dt>{label(key)}</dt><dd><Result value={item}/></dd></div>)}</dl>;return <span>{String(value)}</span>;}
 export function Review({path,version,onSuccess}:{path:string;version:number;onSuccess:()=>void}){return <ActionForm title="Record review" onSuccess={onSuccess} submit={d=>({path,body:{decision:d.get('decision'),reason:d.get('reason'),version}})}><Field name="decision" title="Human decision"><select name="decision"><option value="reject">Reject</option><option value="approve">Approve</option></select></Field><Field name="reason" title="Review reason" minLength={3} maxLength={2000}/></ActionForm>;}
+
+export function WorkAssignmentFields({category}:{category?:string}){
+ const [manual,setManual]=useState(false);
+ return <>
+  <Field name="assignment_mode" title="Assignment">
+   <select name="assignment_mode" value={manual?'manual':'auto'} onChange={event=>setManual(event.target.value==='manual')}>
+    <option value="auto">Automatically assign</option>
+    <option value="manual">Choose a staff member</option>
+   </select>
+  </Field>
+  {manual?<AssigneeField/>:<>
+   {(!category||category==='unclassified')&&<Field name="assignment_category" title="Work specialty">
+    <select name="assignment_category" defaultValue="">
+     <option value="">Use incident classification</option>
+     {categories.filter(item=>item!=='unclassified').map(item=><option key={item} value={item}>{label(item)}</option>)}
+    </select>
+   </Field>}
+   <p>CivicLens selects the available specialist with the fewest open orders. If nobody qualifies, the order stays unassigned.</p>
+  </>}
+ </>;
+}
 
 export function AssigneeField({current,optional=false}:{current?:{id:string;username:string};optional?:boolean}){
  const [query,setQuery]=useState(''),[selected,setSelected]=useState(current?.id||'');const records=useResource<{items:{id:string;username:string}[];total:number}>('/staff?limit=100&q='+encodeURIComponent(query));

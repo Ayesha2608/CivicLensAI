@@ -6,6 +6,7 @@ from app.ai.assistant import AssistantRun
 from app.ai.providers import ProviderResult,ProviderError
 from tests.test_api import client
 from tests.helpers import jpeg_bytes,wav_bytes
+import json
 import pytest
 
 @pytest.fixture
@@ -16,7 +17,7 @@ def ai(monkeypatch):
             self.calls+=1
             schema=kwargs.get('schema',{})
             if 'supported' in schema.get('properties',{}):return ProviderResult({'supported':True,'concerns':[]},{})
-            if 'title' in schema.get('properties',{}):return ProviderResult({'title':'Isolated drainage draft','description':'Temporary test observation requiring inspection.','uncertainties':['Location needs confirmation']},{})
+            if 'title' in schema.get('properties',{}):return ProviderResult({'title':'Isolated drainage draft','description':'Temporary test observation requiring inspection.','follow_up_topics':['extent','access']},{})
             return ProviderResult({'summary':'Inspect the reported issue before planning repairs.','work_order_title':'Inspect reported drainage issue','checklist':['Verify the reported condition on site.'],'citizen_update':'The report awaits staff review.','limitations':['No engineering severity has been established.']},{})
         def transcribe(self,payload):return ProviderResult({'text':'Temporary spoken test observation'},{})
         def inspect_image(self,*args):return ProviderResult({'summary':'Temporary image test observation','limitations':['Test image only']},{})
@@ -58,6 +59,71 @@ def test_submit_is_idempotent_and_confirmed_text_is_preserved(client,ai):
     assert client.post('/api/ai/report-drafts/'+run['id']+'/submit',json=body).json()['id']==incident['id']
     assert client.post('/api/ai/report-drafts/'+run['id']+'/submit',json=body|{'title':'Changed title'}).status_code==409
     with client.app.state.sessions() as db:assert db.scalar(select(func.count()).select_from(Incident))==1
+
+
+def test_revision_reuses_evidence_and_never_repeats_closed_topics(client,ai,monkeypatch):
+    run=draft(client,files={'audio':('test.wav',wav_bytes(),'audio/wav')}).json()
+    assert run['result']['follow_up']['topic']=='extent'
+    inputs=[]
+    def revision(messages,**kwargs):
+        inputs.append(json.loads(messages[1]['content']))
+        return ProviderResult({'title':'Changed by model','description':'Rewritten by the model.',
+                               'follow_up_topics':['extent','access','first_observed','visible_condition']},{})
+    monkeypatch.setattr(ai,'chat',revision)
+    monkeypatch.setattr(ai,'transcribe',lambda *_:pytest.fail('Do not retranscribe evidence on revision'))
+    base={'title':'Citizen-edited title','description':'Citizen-edited description to preserve.',
+          'allow_external_processing':True}
+
+    def revise(item,**answers):
+        return client.post('/api/ai/report-drafts/'+item['id']+'/revise',
+            headers={'Idempotency-Key':str(uuid4())},json=base|{'version':item['version']}|answers)
+
+    first=revise(run,answer='I don’t know.')
+    assert first.status_code==201,first.text
+    first=first.json()
+    assert first['result']['clarifications'][0]['unknown'] is True
+    assert first['result']['follow_up']['topic']=='access'
+    assert first['result']['title']==base['title']
+    assert first['result']['description']==base['description']
+    second=revise(first,answer='People stepped into the road.').json()
+    assert second['result']['follow_up']['topic']=='first_observed'
+    assert second['result']['description'].endswith('People stepped into the road.')
+    assert [item['topic'] for item in inputs[1]['clarifications']]==['extent','access']
+    assert inputs[1]['transcript']=='Temporary spoken test observation'
+    third=revise(second,unknown=True,description=second['result']['description']).json()
+    assert third['result']['follow_up'] is None
+    assert len(third['result']['clarifications'])==3
+    submission={'title':base['title'],'description':base['description'],'source':'citizen','latitude':0,'longitude':0}
+    assert client.post('/api/ai/report-drafts/'+run['id']+'/submit',json=submission).status_code==409
+    assert client.post('/api/ai/report-drafts/'+third['id']+'/submit',json=submission).status_code==200
+
+
+def test_failed_revision_keeps_previous_draft_and_retry_key_is_idempotent(client,ai,monkeypatch):
+    run=draft(client).json()
+    url='/api/ai/report-drafts/'+run['id']
+    body={'version':run['version'],'title':run['result']['title'],'description':run['result']['description'],
+          'unknown':True,'allow_external_processing':True}
+    headers={'Idempotency-Key':str(uuid4())}
+    monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:(_ for _ in ()).throw(ProviderError('rate_limited')))
+    failed=client.post(url+'/revise',json=body,headers=headers).json()
+    assert failed['status']=='failed' and failed['error_code']=='rate_limited'
+    assert client.post(url+'/revise',json=body,headers=headers).json()['id']==failed['id']
+    assert client.get(url).json()['status']=='draft'
+
+
+def test_ai_report_without_pin_can_generate_an_inspection_plan(client,ai):
+    run=draft(client).json()
+    response=client.post('/api/ai/report-drafts/'+run['id']+'/submit',json={
+        'title':run['result']['title'],'description':run['result']['description'],
+        'source':'citizen','location_description':'Outside the public market'
+    })
+    assert response.status_code==200,response.text
+    record=response.json()
+    assert record['latitude'] is None and record['longitude'] is None
+    assert record['location_confidence']=='unverified'
+    result=plan(client,record)
+    assert result['status']=='awaiting_review'
+    assert result['result']['duplicate_candidates']==[]
 
 def test_plan_approval_and_generated_work_order_are_human_controlled(client,ai):
     _,_,incident=confirmed(client);run=plan(client,incident)

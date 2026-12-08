@@ -1,18 +1,83 @@
 from datetime import date,datetime,timedelta,timezone
+from typing import Literal
 from fastapi import APIRouter,Depends,HTTPException,Query
-from pydantic import AwareDatetime
-from sqlalchemy import select,func
+from pydantic import AwareDatetime,Field
+from sqlalchemy import select,func,delete
 from sqlalchemy.orm import Session
-from .auth import staff
+from .auth import admin,staff
 from .database import session
-from .models import User,Incident,AuditRecord
-from .operations_models import DuplicateReview
+from .models import AuthSession,User,Incident,AuditRecord
+from .operations_models import DuplicateReview,StaffAssignmentProfile
 from .operations_schemas import Category,Classification,ReviewCreate,ReviewOut,NearbyPage,utc
-from .schemas import IncidentOut,Status
+from .schemas import IncidentOut,Status,Input
 from .geography import nearby
 from .routes import find,commit
+from .work_orders import lock_workload
 
 router=APIRouter(tags=['Geography and operations'])
+
+class AssignmentProfileInput(Input):
+    specialties: set[Literal['roads','drainage','waste','lighting','other']]=Field(max_length=5)
+    available: bool
+    max_open_orders: int=Field(ge=0,le=100)
+
+class StaffAccessRevocation(Input):
+    reason: str=Field(min_length=3,max_length=1000)
+
+
+@router.post('/administration/staff/{user_id}/revoke')
+def revoke_staff_access(user_id: str,data: StaffAccessRevocation,db: Session=Depends(session),
+                        actor: User=Depends(admin)):
+    lock_workload(db,automatic=True)
+    member=db.scalar(select(User).where(User.id==user_id,User.role=='staff').with_for_update())
+    if member is None:
+        raise HTTPException(404,'Staff account not found')
+    member.role='citizen'
+    profile=db.get(StaffAssignmentProfile,member.id)
+    if profile is not None:
+        profile.available=False
+    db.execute(delete(AuthSession).where(AuthSession.user_id==member.id))
+    db.add(AuditRecord(actor=actor.id,action='staff_access_revoked',target_id=member.id,
+                       details={'reason':data.reason}))
+    commit(db)
+    return {'role':member.role}
+
+
+def profile_data(profile):
+    return {'specialties':profile.specialties,'available':profile.available,
+            'max_open_orders':profile.max_open_orders} if profile else {
+                'specialties':[],'available':False,'max_open_orders':0}
+
+
+@router.get('/administration/assignment-profiles')
+def assignment_profiles(limit: int=Query(20,ge=1,le=100),offset: int=Query(0,ge=0),
+                        db: Session=Depends(session),user: User=Depends(admin)):
+    eligible=User.role.in_(['staff','admin'])
+    count=db.scalar(select(func.count()).select_from(User).where(eligible))
+    profiles=db.execute(select(User,StaffAssignmentProfile).outerjoin(StaffAssignmentProfile)
+                        .where(eligible).order_by(User.username,User.id).offset(offset).limit(limit))
+    return {'items':[{'id':member.id,'username':member.username,'role':member.role,**profile_data(profile)}
+                     for member,profile in profiles],'total':count}
+
+
+@router.put('/administration/assignment-profiles/{user_id}')
+def save_assignment_profile(user_id: str,data: AssignmentProfileInput,db: Session=Depends(session),
+                            user: User=Depends(admin)):
+    lock_workload(db,automatic=True)
+    member=db.scalar(select(User).where(User.id==user_id,User.role.in_(['staff','admin'])).with_for_update())
+    if member is None:
+        raise HTTPException(404,'Staff or administrator account not found')
+    profile=db.get(StaffAssignmentProfile,member.id)
+    if profile is None:
+        profile=StaffAssignmentProfile(user_id=member.id)
+        db.add(profile)
+    profile.specialties=sorted(data.specialties)
+    profile.available=data.available
+    profile.max_open_orders=data.max_open_orders
+    result=profile_data(profile)
+    db.add(AuditRecord(actor=user.id,action='assignment_profile_updated',target_id=member.id,details=result))
+    commit(db)
+    return result
 
 @router.get('/staff')
 def staff_directory(q: str=Query('',max_length=64),limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),
@@ -106,7 +171,7 @@ def analytics(since: AwareDatetime | None=None,until: AwareDatetime | None=None,
         .join(first_resolution,first_resolution.c.incident_id==Incident.id).where(*resolved_filters,duration>=0)).one()
     latitude_cell=func.floor(Incident.latitude*100)/100.0
     longitude_cell=func.floor(Incident.longitude*100)/100.0
-    cells=db.execute(select(latitude_cell,longitude_cell,func.count().label('volume')).where(*conditions,Incident.location_confidence=='citizen_confirmed')
+    cells=db.execute(select(latitude_cell,longitude_cell,func.count().label('volume')).where(*conditions,Incident.location_confidence.in_(['citizen_confirmed','staff_confirmed']))
         .group_by(latitude_cell,longitude_cell).having(func.count()>1)
         .order_by(func.count().desc(),latitude_cell,longitude_cell).limit(10)).all()
     def group(column):

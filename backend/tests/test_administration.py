@@ -137,7 +137,7 @@ def test_trace_export_is_admin_only_and_failure_does_not_change_business_records
     monkeypatch.setenv('CIVICLENS_LANGSMITH_EXPORT','false')
     assert client.post(url,json={'allow_external_processing':True}).status_code==503
     assert client.get('/api/administration/traces').json()[0]['export_error']=='export_failed'
-    assert client.get('/api/administration/readiness').json()['schema_version']==8
+    assert client.get('/api/administration/readiness').json()['schema_version']==13
 
 
 @pytest.mark.parametrize('field,claim',[('summary','There were 500 incidents'),('interpretation','A ninety percent improvement'),('recommendations','Hire two hundred workers'),('limitations','Only Ⅳ cases were reviewed')])

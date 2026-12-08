@@ -44,7 +44,18 @@ def test_postgis_migrations_distance_and_administrative_snapshot():
                 from app.operations import analytics
                 result=analytics(db=db,user=None)
                 assert result['total']==1 and result['severity_by_category'][0]['priority']=='unassessed'
-                assert db.scalar(text('SELECT MAX(version) FROM schema_migrations'))==8
+                assert db.scalar(text('SELECT MAX(version) FROM schema_migrations'))==13
+            connection.rollback()
+            with connection.begin():
+                connection.execute(text('ALTER TABLE incidents ALTER COLUMN latitude SET NOT NULL, ALTER COLUMN longitude SET NOT NULL'))
+                connection.execute(text('DELETE FROM schema_migrations WHERE version=12'))
+            migrate(bound)
+            with Session(connection) as db:
+                db.add(Incident(title='Description-only fixture',description='Temporary report without a pin',
+                                source='citizen',location_description='Outside the market'))
+                db.commit()
+                assert nearby(db,0,-179.999,1000,10,0)['total']==1
+                assert db.scalar(text('SELECT COUNT(*) FROM incidents WHERE location IS NULL'))==1
             connection.rollback()
             connection.execute(text('SET search_path TO public'));connection.commit()
     finally:

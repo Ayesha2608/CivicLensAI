@@ -3,12 +3,13 @@ from sqlalchemy import case
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 from .models import Incident, LifecycleEvent
-from .schemas import IncidentCreate, IncidentOut, IncidentPage, Transition, Source, Status
+from .schemas import IncidentCreate, IncidentOut, IncidentPage, LocationVerification, Transition, Source, Status
 from .auth import current_user, staff
 from .database import session
-from .models import User
+from .models import AuditRecord,User
 from .operations_models import WorkOrder
 from .operations_schemas import Category
 
@@ -30,14 +31,17 @@ def commit(db):
 
 @router.get('/health')
 def health(request: Request,db: Session = Depends(session)):
-    db.execute(select(1))
+    try:db.execute(select(1))
+    except SQLAlchemyError:
+        raise HTTPException(503,'Database unavailable') from None
     return {'status':'ok','ai_mode':request.app.state.ai_settings.mode}
 
 @router.post('/incidents', response_model=IncidentOut, status_code=201)
 def create(data: IncidentCreate, db: Session = Depends(session), user: User=Depends(current_user)):
     if data.source=='inspection' and user.role=='citizen':
         raise HTTPException(403,'Staff access required for inspections')
-    incident = Incident(**data.model_dump(),owner_id=user.id)
+    confidence='citizen_confirmed' if data.location_confirmed and data.source=='citizen' else 'unverified'
+    incident = Incident(**data.model_dump(exclude={'location_confirmed'}),owner_id=user.id,location_confidence=confidence)
     incident.events.append(LifecycleEvent(status='submitted',reason='Submitted for human review',actor_id=user.id))
     db.add(incident)
     commit(db)
@@ -64,12 +68,29 @@ def listing(source: Source | None = None, status: Status | None = None, category
 
 @router.get('/incidents/geojson')
 def geojson(db: Session = Depends(session), user: User=Depends(staff)):
-    rows = db.scalars(select(Incident).order_by(Incident.created_at.desc()).limit(1000)).all()
+    rows = db.scalars(select(Incident).where(Incident.latitude.is_not(None),Incident.longitude.is_not(None))
+                      .order_by(Incident.created_at.desc()).limit(1000)).all()
     return {'type':'FeatureCollection','features':[{'type':'Feature','geometry':{'type':'Point','coordinates':[i.longitude,i.latitude]},'properties':{'id':i.id,'title':i.title,'status':i.status}} for i in rows], 'limit':1000}
 
 @router.get('/incidents/{incident_id}', response_model=IncidentOut)
 def detail(incident_id: str, db: Session = Depends(session), user: User=Depends(current_user)):
     return find(db,incident_id,user)
+
+@router.patch('/incidents/{incident_id}/location',response_model=IncidentOut)
+def verify_location(incident_id: str,data: LocationVerification,db: Session=Depends(session),user: User=Depends(staff)):
+    incident=find(db,incident_id,user)
+    if incident.version!=data.version:
+        raise HTTPException(409,'Incident changed; reload before retrying')
+    if incident.location_confidence!='unverified':
+        raise HTTPException(409,'This incident already has a confirmed location')
+    incident.latitude=data.latitude
+    incident.longitude=data.longitude
+    incident.location_confidence='staff_confirmed'
+    incident.version+=1
+    db.add(AuditRecord(actor=user.id,action='incident_location_verified',target_id=incident.id,
+                       details={'reason':data.reason}))
+    commit(db)
+    return incident
 
 @router.patch('/incidents/{incident_id}/lifecycle', response_model=IncidentOut)
 def transition(incident_id: str, data: Transition, db: Session = Depends(session), user: User=Depends(staff)):

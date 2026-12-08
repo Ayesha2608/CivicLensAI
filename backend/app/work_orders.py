@@ -1,35 +1,82 @@
 from datetime import datetime,timezone
 from uuid import UUID
 from fastapi import APIRouter,Depends,HTTPException,Query
-from sqlalchemy import select,func
+from sqlalchemy import select,func,or_,text
 from sqlalchemy.orm import Session
 from .auth import staff
 from .database import session
-from .models import User,Incident
-from .operations_models import WorkOrder,WorkEvent
+from .models import User,uid
+from .operations_models import StaffAssignmentProfile,WorkOrder,WorkEvent
 from .operations_schemas import WorkCreate,WorkUpdate,WorkOut,WorkPage,WorkStatus,utc
 from .routes import find,commit
 
 router=APIRouter(tags=['Maintenance work'])
 NEXT={'planned':{'in_progress','cancelled'},'in_progress':{'completed','cancelled'},'completed':set(),'cancelled':set()}
+OPEN_WORK=('planned','in_progress')
+
+def lock_workload(db,*,automatic=False):
+    # Serialize workload changes in PostgreSQL. SQLite serializes writes itself,
+    # but automatic assignment needs to acquire its write lock before counting.
+    if db.get_bind().dialect.name=='postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(7142027)'))
+    elif automatic:
+        db.execute(text('UPDATE staff_assignment_profiles SET available = available WHERE 1 = 0'))
 
 def validate_assignee(db,user_id):
     assignee=db.get(User,user_id)
     if assignee is None or assignee.role not in ('staff','admin'):
         raise HTTPException(422,'Assignee must be a registered staff or administrator account')
+    return assignee
+
+def select_assignment(db, category):
+    if category=='unclassified':
+        return None,'Automatic assignment pending: the work specialty is unclassified.'
+    candidates=[(profile,username) for profile,username in db.execute(
+        select(StaffAssignmentProfile,User.username).join(User)
+        .where(StaffAssignmentProfile.available,StaffAssignmentProfile.max_open_orders>0,
+               User.role.in_(['staff','admin']))
+    ) if category in profile.specialties]
+    if not candidates:
+        return None,f'Automatic assignment pending: no available staff member has the {category} specialty.'
+    candidate_ids=[profile.user_id for profile,_ in candidates]
+    loads=dict(db.execute(select(WorkOrder.assignee_id,func.count()).where(
+        WorkOrder.assignee_id.in_(candidate_ids),WorkOrder.status.in_(OPEN_WORK)
+    ).group_by(WorkOrder.assignee_id)).all())
+    last_assigned=dict(db.execute(select(WorkEvent.assignee_id,func.max(WorkEvent.created_at)).where(
+        WorkEvent.assignee_id.in_(candidate_ids),
+        or_(WorkEvent.previous_assignee_id.is_(None),WorkEvent.previous_assignee_id!=WorkEvent.assignee_id)
+    ).group_by(WorkEvent.assignee_id)).all())
+    eligible=[(loads.get(profile.user_id,0),last_assigned.get(profile.user_id) or '',username,profile.user_id,
+               profile.max_open_orders) for profile,username in candidates
+              if loads.get(profile.user_id,0)<profile.max_open_orders]
+    if not eligible:
+        return None,f'Automatic assignment pending: available {category} staff are at capacity.'
+    load,_,username,assignee_id,capacity=min(eligible)
+    return assignee_id,f'Automatically assigned to {username} for {category}: {load} of {capacity} open orders before assignment.'
+
+
+def build_order(db,incident,data,user,note):
+    if data.assignee_id:
+        assignee_id=str(data.assignee_id)
+        validate_assignee(db,assignee_id)
+        decision='Manually assigned.'
+    else:
+        assignee_id,decision=select_assignment(db,data.assignment_category or incident.category)
+    incident.version+=1
+    order=WorkOrder(id=uid(),incident_id=incident.id,title=data.title,instructions=data.instructions,
+                    assignee_id=assignee_id,due_at=utc(data.due_at) if data.due_at else None,created_by=user.id)
+    order.events.append(WorkEvent(actor_id=user.id,status='planned',note=f'{note}. {decision}',assignee_id=assignee_id))
+    db.add(order)
+    return order
 
 @router.post('/incidents/{incident_id}/work-orders',response_model=WorkOut,status_code=201)
 def create_order(incident_id: str,data: WorkCreate,db: Session=Depends(session),user: User=Depends(staff)):
+    lock_workload(db,automatic=data.assignee_id is None)
     incident=find(db,incident_id,user)
     if incident.status not in ('triaged','approved','assigned','in_progress'):
         raise HTTPException(409,'Incident must be reviewed and open before planning maintenance')
-    validate_assignee(db,str(data.assignee_id))
-    # Participate in the incident CAS so concurrent closure cannot miss this order.
-    incident.version+=1
-    order=WorkOrder(incident_id=incident_id,title=data.title,instructions=data.instructions,assignee_id=str(data.assignee_id),
-                    due_at=utc(data.due_at) if data.due_at else None,created_by=user.id)
-    order.events.append(WorkEvent(actor_id=user.id,status='planned',note='Work order created',assignee_id=str(data.assignee_id)))
-    db.add(order);commit(db)
+    order=build_order(db,incident,data,user,'Work order created')
+    commit(db)
     return order
 
 @router.get('/work-orders',response_model=WorkPage)
@@ -56,16 +103,20 @@ def order_detail(order_id: str,db: Session=Depends(session),user: User=Depends(s
 
 @router.patch('/work-orders/{order_id}',response_model=WorkOut)
 def update_order(order_id: str,data: WorkUpdate,db: Session=Depends(session),user: User=Depends(staff)):
+    lock_workload(db)
     order=order_detail(order_id,db,user)
     if order.version!=data.version:
         raise HTTPException(409,'Work order changed; reload before retrying')
     reassignment=data.assignee_id is not None and str(data.assignee_id)!=order.assignee_id
     if data.status not in NEXT[order.status] and not (reassignment and data.status==order.status and order.status in ('planned','in_progress')):
         raise HTTPException(409,'Invalid work-order transition')
+    if data.status=='in_progress' and not (data.assignee_id or order.assignee_id):
+        raise HTTPException(409,'Assign a staff member before starting this work order')
     events=order.events  # Load before mutation so lazy-load autoflush cannot bypass commit's conflict handler.
     previous=order.assignee_id
     if data.assignee_id:
-        validate_assignee(db,str(data.assignee_id));order.assignee_id=str(data.assignee_id)
+        order.assignee=validate_assignee(db,str(data.assignee_id))
+        order.assignee_id=str(data.assignee_id)
     order.status=data.status
     events.append(WorkEvent(actor_id=user.id,status=data.status,note=data.note,previous_assignee_id=previous,assignee_id=order.assignee_id))
     commit(db)

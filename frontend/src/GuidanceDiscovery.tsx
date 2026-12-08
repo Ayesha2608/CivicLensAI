@@ -1,0 +1,75 @@
+import {useState,type FormEvent} from 'react';
+import {api,json,label} from './api';
+import {Field} from './OperationUI';
+
+type Candidate={
+ id:string;
+ title:string;
+ publisher:string;
+ source_url:string;
+ page:number|null;
+ text:string;
+};
+
+export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}){
+ const [candidates,setCandidates]=useState<Candidate[]|null>(null);
+ const [skipped,setSkipped]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
+
+ async function search(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  if(busy)return;
+  const fields=new FormData(event.currentTarget);
+  setBusy('search');setError('');setNotice('');setCandidates(null);setSkipped(0);
+  try{
+   const result=await api<{candidates:Candidate[];skipped:number}>('/knowledge/discovery',json('POST',{
+    category:fields.get('category'),region:fields.get('region')
+   }));
+   setCandidates(result.candidates);setSkipped(result.skipped);
+  }catch(cause){setError((cause as Error).message);}
+  finally{setBusy('');}
+ }
+
+ async function approve(event:FormEvent<HTMLFormElement>,candidate:Candidate){
+  event.preventDefault();
+  if(busy)return;
+  setBusy(candidate.id);setError('');setNotice('');
+  try{
+   await api('/knowledge/discovery/'+candidate.id+'/approve',json('POST',{confirm_source:true}));
+   setCandidates(current=>current?.filter(item=>item.id!==candidate.id)??null);
+   setNotice(candidate.title+' is indexed in the library.');
+  }catch(cause){setError((cause as Error).message);}
+  finally{setBusy('');onLibraryChanged();}
+ }
+
+ return <section className="surface detail-section">
+  <h2>Find official guidance</h2>
+  <p>Search approved Pakistani public agencies. Review the original source and extracted text before adding it to the library.</p>
+  <form className="op-form" onSubmit={search}>
+   <fieldset disabled={!!busy}>
+    <Field name="category" title="Infrastructure category">
+     <select name="category">{['drainage','roads','lighting','waste'].map(item=><option key={item}>{label(item)}</option>)}</select>
+    </Field>
+    <Field name="region" title="Area to search">
+     <select name="region">{['Pakistan','Lahore','Punjab','Islamabad'].map(item=><option key={item}>{item}</option>)}</select>
+    </Field>
+    <button className="button button-ink">{busy==='search'?'Searching official sites…':'Find official guidance'}</button>
+   </fieldset>
+  </form>
+  {error&&<p className="error" role="alert">{error}</p>}
+  {notice&&<p role="status">{notice}</p>}
+  {candidates?.length===0&&!notice&&<p>No suitable guidance could be verified for this search.</p>}
+  {skipped>0&&<p>{skipped} {skipped===1?'result was':'results were'} unavailable or contained no usable text for this topic.</p>}
+  {candidates?.map(candidate=><article className="op-card" key={candidate.id}>
+   <h3>{candidate.title}</h3>
+   <p>{candidate.publisher}{candidate.page!==null&&' · PDF page '+candidate.page}</p>
+   <a href={candidate.source_url} target="_blank" rel="noreferrer">View original source ↗</a>
+   <details><summary>Review extracted text</summary><p>{candidate.text}</p></details>
+   <form className="op-form" onSubmit={event=>void approve(event,candidate)}>
+    <fieldset disabled={!!busy}>
+     <label className="op-check"><input type="checkbox" required/>I checked that this source is official and the extracted text is relevant.</label>
+     <button className="button button-ink">{busy===candidate.id?'Indexing…':'Approve and index'}</button>
+    </fieldset>
+   </form>
+  </article>)}
+ </section>;
+}

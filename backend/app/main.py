@@ -6,9 +6,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError,SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.engine import make_url
-from .database import configured_url
+from .database import configured_url,postgres_required
 from .migrate import migrate
 from .routes import router
 from .auth import router as auth_router
@@ -24,10 +24,12 @@ from .ai.routes import router as ai_router
 from .administration.routes import router as administration_router
 from .administration.retention import router as retention_router
 from .ai.assistant import router as assistant_router
+from .ai.guidance import router as guidance_router
 
 def create_app(database_url: str | None = None, upload_dir: Path | None = None):
     settings=AISettings.from_env()
-    url = make_url(database_url or configured_url())
+    url = configured_url(database_url)
+    require_postgres=postgres_required()
     engine = create_engine(url, connect_args={'check_same_thread':False} if url.get_backend_name()=='sqlite' else {},pool_pre_ping=url.get_backend_name()!='sqlite')
     if url.get_backend_name()=='sqlite':
         @event.listens_for(engine,'connect')
@@ -36,10 +38,21 @@ def create_app(database_url: str | None = None, upload_dir: Path | None = None):
             connection.create_function('distance_m',4,haversine,deterministic=True)
     @asynccontextmanager
     async def lifespan(app):
-        migrate(engine)
-        app.state.upload_dir.mkdir(parents=True, exist_ok=True)
-        yield
-        engine.dispose()
+        try:
+            try:
+                migrate(engine)
+            except OperationalError:
+                if require_postgres:
+                    raise RuntimeError('PostgreSQL startup connection failed. Check the database host, credentials, and network access.') from None
+                raise
+            except SQLAlchemyError:
+                if require_postgres:
+                    raise RuntimeError('PostgreSQL schema initialization failed. Check PostGIS and database migration permissions.') from None
+                raise
+            app.state.upload_dir.mkdir(parents=True, exist_ok=True)
+            yield
+        finally:
+            engine.dispose()
     app = FastAPI(title='CivicLens AI', version='0.1.0', lifespan=lifespan)
     @app.exception_handler(RequestValidationError)
     async def validation_error(request,exc):
@@ -53,7 +66,7 @@ def create_app(database_url: str | None = None, upload_dir: Path | None = None):
         raise ValueError('Configure explicit frontend origins')
     if origins:
         app.add_middleware(CORSMiddleware,allow_origins=origins,allow_credentials=False,
-            allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
+            allow_methods=['GET','POST','PUT','PATCH','DELETE'],allow_headers=['Authorization','Content-Type','Idempotency-Key'])
     app.state.sessions = sessionmaker(engine, expire_on_commit=False)
     app.state.ai_settings=settings
     app.state.upload_dir = upload_dir or Path(os.getenv('UPLOAD_DIR','uploads'))
@@ -68,6 +81,7 @@ def create_app(database_url: str | None = None, upload_dir: Path | None = None):
     app.include_router(administration_router,prefix='/api')
     app.include_router(retention_router,prefix='/api')
     app.include_router(assistant_router,prefix='/api')
+    app.include_router(guidance_router,prefix='/api')
     return app
 
 app = create_app()

@@ -25,5 +25,5 @@ def test_populated_v2_upgrade_preserves_records_and_unknown_metadata(tmp_path):
         assert tuple(db.execute(text('SELECT reason,actor_id FROM lifecycle_events')).one())==('Existing history',None)
         assert tuple(db.execute(text('SELECT filename,digest,created_at,deleted_at FROM evidence')).one())==('legacy.wav',None,None,None)
         assert db.execute(text('SELECT COUNT(*) FROM users')).scalar()==0
-        assert db.execute(text('SELECT COUNT(*) FROM schema_migrations')).scalar()==8
+        assert db.execute(text('SELECT COUNT(*) FROM schema_migrations')).scalar()==13
     engine.dispose()

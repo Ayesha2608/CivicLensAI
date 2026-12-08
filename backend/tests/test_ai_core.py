@@ -123,6 +123,33 @@ def test_grounding_repairs_invalid_evaluation_once():
     assert 'JSON boolean' in calls[1][0]['content']
 
 
+def test_context_only_guidance_is_cited_without_a_technical_conclusion():
+    from app.ai.workflow import build_graph,execute_graph
+    from app.ai.providers import ProviderResult
+    passage='The agency operates and maintains the municipal drainage system.'
+    chunk={'id':'drainage-remit','text':passage,'source_id':'fixture','title':'Agency remit',
+           'source_url':'https://example.org/remit#page=3','revision':'test','start':0,
+           'end':len(passage),'page':3,'publisher':'Fixture publisher'}
+
+    class Provider:
+        def chat(self,messages):
+            prompt=messages[0]['content']
+            if 'Evaluate whether' in prompt:
+                return ProviderResult({'sufficient':True,'refined_query':'','reason':'Relevant agency remit',
+                                       'scope':'context','supports_priority':True,'supports_repairs':True},{})
+            return ProviderResult({'category':'drainage','priority':'high','explanation':'Unsupported repairs are required.',
+                                   'citations':[{'chunk_id':chunk['id'],'quote':passage}]},{})
+
+    graph=build_graph(lambda *_:[chunk],Provider())
+    result=execute_graph(graph,'Citizen reports water near a drain','Pakistan')['draft']
+    assert result['guidance_scope']=='context'
+    assert result['category']=='unclassified' and result['priority']=='unassessed'
+    assert result['supports_priority'] is False and result['supports_repairs'] is False
+    assert 'Unsupported repairs' not in result['explanation']
+    assert result['citations'][0]['quote']==passage
+    assert result['citations'][0]['page']==3
+
+
 @pytest.mark.parametrize('repair_succeeds',[True,False])
 def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
     from app.ai.workflow import AssessmentNodes

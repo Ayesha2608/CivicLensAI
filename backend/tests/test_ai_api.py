@@ -68,6 +68,27 @@ def test_approval_requires_human_review_and_is_single_use(client):
     assert saved['assessment']['mode']=='live'
     assert client.post('/api/assessments/'+run_id+'/review',json={'decision':'approve','reason':'Repeated test decision','version':version}).status_code==409
 
+
+def test_approving_context_only_guidance_preserves_existing_classification(client):
+    run_id,version,record,_=pending_run(client)
+    with client.app.state.sessions() as db:
+        from app.models import Incident
+        saved=db.get(Incident,record['id'])
+        saved.category='drainage'
+        db.flush()
+        run=db.get(AssessmentRun,run_id)
+        run.incident_version=saved.version
+        run.result=run.result|{'guidance_scope':'context','category':'unclassified','supports_repairs':False}
+        db.commit()
+        version=run.version
+    response=client.post('/api/assessments/'+run_id+'/review',json={
+        'decision':'approve','reason':'Record verified context only','version':version})
+    assert response.status_code==200,response.text
+    saved=client.get('/api/incidents/'+record['id']).json()
+    assert saved['category']=='drainage'
+    assert saved['assessment']['guidance_scope']=='context'
+    assert saved['assessment']['citations']
+
 @pytest.mark.parametrize('changed',['incident','source'])
 def test_stale_or_withdrawn_evidence_cannot_be_approved(client,changed):
     run_id,version,record,document_id=pending_run(client)

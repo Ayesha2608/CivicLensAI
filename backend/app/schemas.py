@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Source = Literal['citizen','inspection']
 Status = Literal['submitted','triaged','approved','assigned','in_progress','resolved','rejected']
@@ -7,18 +7,38 @@ Status = Literal['submitted','triaged','approved','assigned','in_progress','reso
 class Input(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
 
-class IncidentCreate(Input):
+class IncidentFields(Input):
     title: str = Field(min_length=3, max_length=160)
     description: str = Field(min_length=5, max_length=10000)
     source: Source
-    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
-    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+    location_description: str | None = Field(default=None,min_length=3,max_length=300)
+
+
+class IncidentCreate(IncidentFields):
+    location_confirmed: bool = False
+
+    @model_validator(mode='after')
+    def validate_location(self):
+        if (self.latitude is None)!=(self.longitude is None):
+            raise ValueError('Provide both coordinates or a street or landmark.')
+        if self.latitude is None and (self.source=='inspection' or self.location_confirmed or not self.location_description):
+            raise ValueError('Choose a map location or enter a street or landmark for a citizen report.')
+        return self
 
 class Transition(Input):
     status: Status
     reason: str = Field(min_length=3, max_length=1000)
     version: int = Field(ge=1)
     assignee: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class LocationVerification(Input):
+    latitude: float = Field(ge=-90,le=90,allow_inf_nan=False)
+    longitude: float = Field(ge=-180,le=180,allow_inf_nan=False)
+    reason: str = Field(min_length=3,max_length=1000)
+    version: int = Field(ge=1)
 
 class ORMOutput(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -39,7 +59,7 @@ class EventOut(ORMOutput):
     assignee: str | None
     created_at: str
 
-class IncidentOut(IncidentCreate, ORMOutput):
+class IncidentOut(IncidentFields, ORMOutput):
     location_confidence: str = 'unverified'
     id: str
     status: Status

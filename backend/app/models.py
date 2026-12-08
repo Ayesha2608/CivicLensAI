@@ -21,8 +21,9 @@ class Incident(Base):
     description: Mapped[str] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(20), index=True)
     location_confidence: Mapped[str] = mapped_column(String(24),default='unverified',server_default='unverified')
-    latitude: Mapped[float] = mapped_column(Float)
-    longitude: Mapped[float] = mapped_column(Float)
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    location_description: Mapped[str | None] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(24), default='submitted', index=True)
     category: Mapped[str] = mapped_column(String(24), default='unclassified', index=True)
     assignee: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -74,6 +75,16 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), index=True)
     expires_at: Mapped[int] = mapped_column(Integer, index=True)
+
+class StaffInvitation(Base):
+    __tablename__ = 'staff_invitations'
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    username: Mapped[str] = mapped_column(String(64), index=True)
+    created_by: Mapped[str] = mapped_column(ForeignKey('users.id'))
+    expires_at: Mapped[int] = mapped_column(Integer)
+    used_at: Mapped[int | None] = mapped_column(Integer)
+    revoked_at: Mapped[int | None] = mapped_column(Integer)
 
 class RateBucket(Base):
     __tablename__ = 'rate_buckets'

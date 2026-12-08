@@ -49,6 +49,10 @@ For recovery, verify hashes and restore with pg_restore --exit-on-error into a n
 
 Build the static frontend using pnpm install --frozen-lockfile and pnpm build in frontend, and publish dist. Set VITE_API_BASE_URL to the HTTPS backend URL ending in /api. Set CIVICLENS_ALLOWED_ORIGINS on the backend to the exact frontend HTTPS origin. Configure Groq keys only on the backend. Build the backend with INSTALL_ADMIN=true to include the AI dependencies. Bind the backend to the assigned PORT and use /api/health as the readiness probe. Verify database reachability, disk persistence after restart, live AI quota, role access and responsive browser behavior with a disposable report before announcing a demo. Avoid running an empty local Chroma collection against an already-indexed database without restoring or reindexing the knowledge.
 
+### Production database guard
+
+Railway automatically requires PostgreSQL when it supplies `RAILWAY_SERVICE_ID`. On other production hosts set `CIVICLENS_REQUIRE_POSTGRES=true` in the backend. Supply either a PostgreSQL `DATABASE_URL` or `POSTGRES_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`. `POSTGRES_PORT` defaults to 5432. Railway services in the same environment should use the PostGIS private hostname and the database service's password reference. `DATABASE_URL` takes precedence. Startup stops on missing or unusable PostgreSQL configuration, and `/api/health` reports 503 if connectivity is lost. Use the authenticated Administration readiness screen to check the database type and schema version.
+
 Provider references
 - https://render.com/docs/static-sites
 - https://render.com/docs/disks

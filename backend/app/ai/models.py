@@ -30,6 +30,13 @@ class KnowledgeChunk(Base):
     end: Mapped[int]=mapped_column(Integer)
     text: Mapped[str]=mapped_column(Text)
 
+class GuidanceCandidate(Base):
+    __tablename__='guidance_candidates'
+    id: Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    created_by: Mapped[str]=mapped_column(ForeignKey('users.id'),index=True)
+    expires_at: Mapped[int]=mapped_column(Integer,index=True)
+    document: Mapped[dict]=mapped_column(JSON)
+
 class AssessmentRun(Base):
     __tablename__='assessment_runs'
     __table_args__=(UniqueConstraint('created_by','request_key',name='uq_assessment_request'),)

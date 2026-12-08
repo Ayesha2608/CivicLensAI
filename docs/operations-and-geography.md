@@ -18,7 +18,9 @@ Use `GET /api/inspections` (optional `incident_id`, `limit`, `offset`) and `GET 
 
 ## Maintenance work orders
 
-`POST /api/incidents/{id}/work-orders` requires `title`, `instructions`, and the `assignee_id` of a registered staff/admin user. `due_at` is an optional timezone-aware deadline supplied by the operator; no SLA is invented. Incident status must be `triaged`, `assigned`, or `in_progress`.
+`POST /api/incidents/{id}/work-orders` requires `title` and `instructions`. An explicit `assignee_id` selects a registered staff or administrator account. When omitted, CivicLens uses the work specialty (or incident classification), availability, and capacity to choose the eligible person with the fewest open orders. Ties favor the person who has gone longest without an assignment. The order history records the decision. Orders without an eligible assignee remain planned and must be assigned before starting. The same rules apply when staff create work from an approved AI plan.
+
+Admins configure staff specialties, availability, and maximum open orders in **Administration → Staff assignment profiles**. The optional `assignment_category` lets a reviewer specify the work specialty when the incident is unclassified. `due_at` is an optional timezone-aware deadline supplied by the operator. Incident status must be `triaged`, `approved`, `assigned`, or `in_progress`.
 
 `GET /api/work-orders` supports `incident_id`, `assignee_id`, `status`, `overdue`, `limit` and `offset`. Overdue means an explicitly supplied deadline is past and the work remains planned/in progress. Records without deadlines are not treated as overdue. `GET /api/work-orders/{id}` includes event history.
 
@@ -26,7 +28,15 @@ Use `GET /api/inspections` (optional `incident_id`, `limit`, `offset`) and `GET 
 
 Creating a work order increments the parent incident version to participate in concurrent-close checks. Re-fetch the incident before its next lifecycle update. An incident cannot be resolved/rejected until all its orders are completed/cancelled. Completing work does not automatically resolve the incident; a staff decision still closes it. Legacy incident `assignee` remains a descriptive team label; work-order `assignee_id` is a validated account reference.
 
+## Staff access
+
+Bootstrap the first administrator with the operator `set-role` command after they register. An administrator can then create a 24-hour, single-use link in **Administration → Staff invitations**. The link appears when created and should be shared privately by the administrator. CivicLens stores its hash. The recipient sets their own password on the invitation page and can subsequently use **Staff sign in**.
+
+Administrators can revoke pending invitations and remove staff access from an existing staff account. Revocation ends that user's sessions and makes their assignment profile unavailable. Existing work and audit records remain available for reassignment or review.
+
 ## Classification and search
+
+Citizens can drop a pin, use a device location they confirm, or enter coordinates. They can also report a street or landmark without a pin. Description-only reports stay visible in the incident register with an unverified location and are excluded from map markers and proximity searches until staff verify a location. Staff verification records an audit reason and keeps the original description. Inspection reports still require coordinates.
 
 `PATCH /api/incidents/{id}/classification` requires `category`, `reason`, and current `version`. Allowed categories: `unclassified`, `roads`, `drainage`, `waste`, `lighting`, `other`. This is recorded as a human action with old/new values in the audit table, not an AI assessment.
 

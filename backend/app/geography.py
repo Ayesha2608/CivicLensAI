@@ -4,11 +4,15 @@ from sqlalchemy import select,func,text
 from .models import Incident
 
 def haversine(lat1,lon1,lat2,lon2):
+    if None in (lat1,lon1,lat2,lon2):
+        return None
     a,b=radians(lat1),radians(lat2)
     value=sin((b-a)/2)**2+cos(a)*cos(b)*sin(radians(lon2-lon1)/2)**2
     return 6371008.8*2*asin(sqrt(max(0,min(1,value))))
 
 def nearby(db,latitude,longitude,radius_m,limit,offset,category=None,status=None,exclude=None,since=None,active_only=False):
+    if latitude is None or longitude is None:
+        return {'items':[],'total':0,'limit':limit,'offset':offset,'distance_method':'location_unverified'}
     if db.bind.dialect.name=='postgresql':
         point='ST_SetSRID(ST_MakePoint(:longitude,:latitude),4326)::geography'
         clauses=[f'ST_DWithin(location,{point},:radius)']

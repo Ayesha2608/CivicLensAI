@@ -1,6 +1,14 @@
-from sqlalchemy import String,Text,Float,Integer,ForeignKey,UniqueConstraint,CheckConstraint
+from sqlalchemy import String,Text,Float,Integer,ForeignKey,UniqueConstraint,CheckConstraint,JSON
 from sqlalchemy.orm import Mapped,mapped_column,relationship
-from .models import Base,uid,now
+from .models import Base,User,uid,now
+
+class StaffAssignmentProfile(Base):
+    __tablename__='staff_assignment_profiles'
+    __table_args__=(CheckConstraint('max_open_orders BETWEEN 0 AND 100'),)
+    user_id: Mapped[str]=mapped_column(ForeignKey('users.id'),primary_key=True)
+    specialties: Mapped[list[str]]=mapped_column(JSON)
+    available: Mapped[bool]=mapped_column(default=False)
+    max_open_orders: Mapped[int]=mapped_column(Integer,default=0)
 
 class InspectionBatch(Base):
     __tablename__='inspection_batches'
@@ -36,7 +44,7 @@ class WorkOrder(Base):
     incident_id: Mapped[str]=mapped_column(ForeignKey('incidents.id'),index=True)
     title: Mapped[str]=mapped_column(String(160))
     instructions: Mapped[str]=mapped_column(Text)
-    assignee_id: Mapped[str]=mapped_column(ForeignKey('users.id'),index=True)
+    assignee_id: Mapped[str | None]=mapped_column(ForeignKey('users.id'),index=True)
     created_by: Mapped[str]=mapped_column(ForeignKey('users.id'))
     status: Mapped[str]=mapped_column(String(24),default='planned',index=True)
     due_at: Mapped[str | None]=mapped_column(String(40),nullable=True,index=True)
@@ -44,6 +52,11 @@ class WorkOrder(Base):
     version: Mapped[int]=mapped_column(Integer,default=1)
     __mapper_args__={'version_id_col':version}
     events: Mapped[list['WorkEvent']]=relationship(order_by='WorkEvent.created_at',cascade='all, delete-orphan')
+    assignee: Mapped[User | None]=relationship(foreign_keys=[assignee_id],lazy='selectin')
+
+    @property
+    def assignee_username(self):
+        return self.assignee.username if self.assignee else None
 
 class WorkEvent(Base):
     __tablename__='work_events'
@@ -53,7 +66,7 @@ class WorkEvent(Base):
     status: Mapped[str]=mapped_column(String(24))
     note: Mapped[str]=mapped_column(String(2000))
     previous_assignee_id: Mapped[str | None]=mapped_column(ForeignKey('users.id'),nullable=True)
-    assignee_id: Mapped[str]=mapped_column(ForeignKey('users.id'))
+    assignee_id: Mapped[str | None]=mapped_column(ForeignKey('users.id'))
     created_at: Mapped[str]=mapped_column(String(40),default=now)
 
 class DuplicateReview(Base):

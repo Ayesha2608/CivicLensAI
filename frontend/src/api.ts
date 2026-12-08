@@ -1,11 +1,17 @@
 export type Status='submitted'|'triaged'|'approved'|'assigned'|'in_progress'|'resolved'|'rejected';
 export type User={id:string;username:string;role:'citizen'|'staff'|'admin';created_at:string};
-export type Incident={id:string;title:string;description:string;source:'citizen'|'inspection';latitude:number;longitude:number;location_confidence?:string;status:Status;category:string;assignee:string|null;version:number;created_at:string;assessment:null|{category:string;priority:string;explanation:string};events:{id:string;status:Status;reason:string;created_at:string}[];evidence:{id:string;filename:string;media_type:string;size:number;processing_status:string}[]};
+export type Assessment={category:string;priority:string;explanation:string;guidance_scope?:'context'|'technical';supports_repairs?:boolean;citations?:{title?:string;source_url?:string;publisher?:string|null;page?:number|null;quote:string}[]};
+export type Incident={id:string;title:string;description:string;source:'citizen'|'inspection';latitude:number|null;longitude:number|null;location_description?:string|null;location_confidence?:string;status:Status;category:string;assignee:string|null;version:number;created_at:string;assessment:null|Assessment;events:{id:string;status:Status;reason:string;created_at:string}[];evidence:{id:string;filename:string;media_type:string;size:number;processing_status:string}[]};
 export type Dashboard={total:number;open:number;awaiting_review:number;resolved:number;by_status:Record<string,number>;by_source:Record<string,number>};
 export type Page={items:Incident[];total:number;offset:number;limit:number};
 const transitions:Record<Status,Status[]>={submitted:['triaged','rejected'],triaged:['approved','assigned','rejected'],approved:['assigned','triaged','rejected'],assigned:['in_progress','triaged'],in_progress:['resolved','triaged'],resolved:['triaged'],rejected:['triaged']};
 export const nextStatuses=(status:Status)=>transitions[status];
 export const label=(value:string)=>value.replaceAll('_',' ');
+export function locationLabel(incident:Incident){
+ if(incident.location_confidence==='staff_confirmed')return 'Staff-confirmed location';
+ if(incident.location_confidence==='citizen_confirmed')return 'Citizen-confirmed location';
+ return 'Unverified location';
+}
 let token='';
 try{token=sessionStorage.getItem('civiclens.session')||'';}catch{}
 export const hasSession=()=>!!token;

@@ -62,7 +62,8 @@ class InspectionPage(Input):
 class WorkCreate(Input):
     title: str=Field(min_length=3,max_length=160)
     instructions: str=Field(min_length=5,max_length=10000)
-    assignee_id: UUID
+    assignee_id: UUID | None=None
+    assignment_category: Category | None=None
     due_at: AwareDatetime | None=None
 
 class WorkUpdate(Input):
@@ -77,7 +78,7 @@ class WorkEventOut(ORMOutput):
     status: WorkStatus
     note: str
     previous_assignee_id: str | None
-    assignee_id: str
+    assignee_id: str | None
     created_at: str
 
 class WorkOut(ORMOutput):
@@ -85,7 +86,8 @@ class WorkOut(ORMOutput):
     incident_id: str
     title: str
     instructions: str
-    assignee_id: str
+    assignee_id: str | None
+    assignee_username: str | None
     created_by: str
     status: WorkStatus
     due_at: str | None
