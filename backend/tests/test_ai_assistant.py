@@ -116,11 +116,14 @@ def test_independent_agent_blocks_unsupported_plan(client,ai,monkeypatch):
 def test_one_revision_can_pass_review_without_changing_grounding(client,ai,monkeypatch):
     generate=ai.chat
     reviews=[]
+    planning_prompts=[]
     def review(messages,**kwargs):
         if 'supported' in kwargs.get('schema',{}).get('properties',{}):
             reviews.append(messages)
             return ProviderResult({'supported':len(reviews)==2,
                 'concerns':[] if len(reviews)==2 else ['Clarify inspection scope']},{})
+        if 'checklist' in kwargs.get('schema',{}).get('properties',{}):
+            planning_prompts.append(messages[0]['content'])
         return generate(messages,**kwargs)
     monkeypatch.setattr(ai,'chat',review)
     _,_,incident=confirmed(client)
@@ -129,5 +132,10 @@ def test_one_revision_can_pass_review_without_changing_grounding(client,ai,monke
     assert result['initial_review']['supported'] is False
     assert result['agent_review']['supported'] is True
     assert result['revision_attempts']==1 and len(reviews)==2
+    assert len(planning_prompts)==2
+    assert all('Attribute citizen observations' in prompt for prompt in planning_prompts)
+    assert all('Leave unknown timelines' in prompt for prompt in planning_prompts)
+    assert all('Flag material claims presented as verified without evidence' in messages[0]['content'] for messages in reviews)
+    assert all('whether its checks address the material unknowns' in messages[0]['content'] for messages in reviews)
     assert result['assessment'] is None
     assert client.get('/api/incidents/'+incident['id']).json()['status']=='submitted'
