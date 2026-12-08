@@ -105,3 +105,45 @@ def test_retrieval_refinement_is_bounded_and_empty_evidence_never_calls_model():
     nodes=AssessmentNodes(lambda *_:[{'id':'test','text':'Test passage'}],lambda _:ProviderResult({'sufficient':False,'refined_query':'refined words','reason':'Needs more evidence'},{}))
     state.update(nodes.retrieve_node(state));state.update(nodes.evaluate_node(state))
     assert state['attempts']==2 and nodes.route(state)=='finish'
+
+
+def test_grounding_repairs_invalid_evaluation_once():
+    from app.ai.workflow import AssessmentNodes
+    from app.ai.providers import ProviderResult
+    calls=[]
+    def invoke(messages):
+        calls.append(messages)
+        return ProviderResult({'sufficient':'yes'} if len(calls)==1 else {
+            'sufficient':False,'refined_query':'','reason':'No applicable guidance'
+        },{'total_tokens':1})
+
+    result=AssessmentNodes(None,invoke).evaluate_node({'chunks':[{'id':'test'}],'observation':'Test'})
+    assert result['evaluation']['sufficient'] is False
+    assert len(result['usage'])==len(calls)==2
+    assert 'JSON boolean' in calls[1][0]['content']
+
+
+@pytest.mark.parametrize('repair_succeeds',[True,False])
+def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
+    from app.ai.workflow import AssessmentNodes
+    from app.ai.providers import ProviderResult
+    passage='This temporary test passage contains no municipal policy.'
+    chunk={'id':'test','text':passage,'source_id':'source','title':'Fixture',
+           'source_url':'https://example.org/test','revision':'test','start':0,'end':len(passage)}
+    calls=[]
+    def invoke(messages):
+        calls.append(messages)
+        quote=passage if repair_succeeds and len(calls)==2 else 'This quote never appeared in the source.'
+        return ProviderResult({'category':'drainage','priority':'unassessed','explanation':'Fixture assessment',
+                               'citations':[{'chunk_id':'test','quote':quote}]},{})
+
+    nodes=AssessmentNodes(None,invoke)
+    state={'chunks':[chunk],'observation':'Test'}
+    if repair_succeeds:
+        assert nodes.draft_node(state)['draft']['citations'][0]['quote']==passage
+    else:
+        with pytest.raises(DraftError) as error:
+            nodes.draft_node(state)
+        assert error.value.code=='invalid_assessment_citation'
+    assert len(calls)==2
+    assert 'verbatim' in calls[1][0]['content']
