@@ -207,3 +207,37 @@ def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
         assert error.value.code=='invalid_assessment_citation'
     assert len(calls)==2
     assert 'verbatim' in calls[1][0]['content']
+
+def test_assessment_falls_back_to_pakistan_only_without_a_local_draft(monkeypatch):
+    from types import SimpleNamespace
+    from app.ai import routes
+
+    visits=[]
+    def execute(graph,observation,scope,*,requested_jurisdiction):
+        assert requested_jurisdiction=='Karachi'
+        visits.append(scope)
+        result={'jurisdiction':scope,'usage':[scope]}
+        if scope=='Pakistan':
+            result['draft']={'category':'drainage'}
+        return result
+
+    monkeypatch.setattr(routes,'index_for',lambda _:object())
+    monkeypatch.setattr(routes,'live',lambda _:settings())
+    monkeypatch.setattr(routes,'build_graph',lambda *args:object())
+    monkeypatch.setattr(routes,'execute_graph',execute)
+    request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(sessions=None)))
+    db=SimpleNamespace(scalar=lambda _:None)
+    result=routes.run_graph(request,db,'Standing water','Karachi')
+    assert visits==['Karachi','Pakistan']
+    assert result['usage']==visits
+    assert result['draft']['guidance_jurisdiction']=='Pakistan'
+    assert result['draft']['guidance_fallback'] is True
+
+    def local_only(graph,observation,scope,*,requested_jurisdiction):
+        assert scope==requested_jurisdiction=='Karachi'
+        return {'jurisdiction':scope,'draft':{'category':'drainage'}}
+
+    monkeypatch.setattr(routes,'execute_graph',local_only)
+    result=routes.run_graph(request,db,'Standing water','Karachi')
+    assert result['draft']['guidance_jurisdiction']=='Karachi'
+    assert result['draft']['guidance_fallback'] is False

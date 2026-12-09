@@ -35,9 +35,10 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
  async function approve(event:FormEvent<HTMLFormElement>,candidate:Candidate){
   event.preventDefault();
   if(busy)return;
+  const jurisdiction=String(new FormData(event.currentTarget).get('source_jurisdiction')||'').trim();
   setBusy(candidate.id);setError('');setNotice('');
   try{
-   await api('/knowledge/discovery/'+candidate.id+'/approve',json('POST',{confirm_source:true}));
+   await api('/knowledge/discovery/'+candidate.id+'/approve',json('POST',{confirm_source:true,jurisdiction}));
    setCandidates(current=>current?.filter(item=>item.id!==candidate.id)??null);
    setNotice(candidate.title+' is indexed in the library.');
   }catch(cause){setError((cause as Error).message);}
@@ -79,6 +80,7 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
    <details><summary>Review extracted text</summary><p>{candidate.text}</p></details>
    <form className="op-form" onSubmit={event=>void approve(event,candidate)}>
     <fieldset disabled={!!busy}>
+     <Field name="source_jurisdiction" title="Area covered by this source" defaultValue={scope?.searched_area||'Pakistan'} minLength={2} maxLength={120}/>
      <label className="op-check"><input type="checkbox" required/>I checked that this source is official and the extracted text is relevant.</label>
      <button className="button button-ink">{busy===candidate.id?'Indexing…':'Approve and index'}</button>
     </fieldset>

@@ -11,6 +11,7 @@ export function GroundedAssessment({assessment}:{assessment:Assessment}){
  return <div className="grounded-assessment">
   <div className="assessment-meta">
    {context?<span>Contextual guidance</span>:<span>{label(assessment.category)}</span>}
+   {assessment.guidance_jurisdiction&&<span>{assessment.guidance_fallback?'Fallback guidance library: ':'Guidance library: '}{assessment.guidance_jurisdiction}</span>}
    <span>Preliminary priority: {label(assessment.priority)}</span>
   </div>
   <p>{assessment.explanation}</p>

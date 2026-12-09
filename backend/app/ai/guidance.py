@@ -70,6 +70,7 @@ class GuidanceSearch(Input):
 
 class GuidanceApproval(Input):
     confirm_source: Literal[True]
+    jurisdiction: str|None=Field(default=None,min_length=2,max_length=120)
 
 
 def official_link(value):
@@ -239,7 +240,10 @@ def approve_guidance(candidate_id: str,data: GuidanceApproval,request: Request,d
     candidate=db.get(GuidanceCandidate,candidate_id)
     if candidate is None or candidate.created_by!=user.id or candidate.expires_at<=int(time.time()):
         raise HTTPException(404,'Discovery preview expired or unavailable. Run a new search.')
-    document=ingest(KnowledgeCreate.model_validate(candidate.document),db,user)
+    details=candidate.document
+    if data.jurisdiction:
+        details=details|{'jurisdiction':data.jurisdiction}
+    document=ingest(KnowledgeCreate.model_validate(details),db,user)
     if not document.active:
         raise HTTPException(409,'This source snapshot is inactive; review its existing library record')
     if document.index_status=='indexed':

@@ -61,6 +61,7 @@ class State(TypedDict,total=False):
     query: str
     observation: str
     jurisdiction: str
+    requested_jurisdiction: str
     attempts: int
     chunks: list
     evaluation: dict
@@ -96,6 +97,8 @@ class AssessmentNodes:
                 'can be sufficient for context even without site evidence or technical procedures. '
                 'Use scope context for this type of support, technical for applicable engineering or inspection guidance, '
                 'and none for irrelevant passages. A source does not verify the reported site conditions. '
+                'A city-specific agency remit applies only within its service area, even if retrieved from the Pakistan index. '
+                'Use general guidance only when the passage supports the stated claim for the incident and requested area. '
                 'Set sufficient to true for context or technical and false for none. '
                 'Set supports_priority only if the sources provide applicable priority criteria and the observation '
                 'contains the evidence required to apply them. Set supports_repairs only if the sources explicitly '
@@ -103,7 +106,8 @@ class AssessmentNodes:
                 'for context or none. Return JSON sufficient, scope, supports_priority, supports_repairs, '
                 'refined_query (short query or empty), and reason (string).'
             )},
-            {'role':'user','content':json.dumps({'observation':state['observation'],'sources':state['chunks']},ensure_ascii=False)},
+            {'role':'user','content':json.dumps({'observation':state['observation'],'requested_area':state.get('requested_jurisdiction',state.get('jurisdiction')),
+                'sources':state['chunks']},ensure_ascii=False)},
         ],validate_evaluation)
         return {'evaluation':evaluation,'usage':state.get('usage',[])+usage}
 
@@ -164,9 +168,9 @@ def build_graph(retrieve,provider):
     graph.add_edge('refine','retrieve');graph.add_edge('draft',END)
     return graph.compile()
 
-def execute_graph(graph,observation,jurisdiction):
+def execute_graph(graph,observation,jurisdiction,*,requested_jurisdiction=None):
     try:
         from langsmith import tracing_context
     except ImportError:raise DependencyUnavailable('Install AI runtime') from None
     with tracing_context(enabled=False):
-        return graph.invoke({'query':observation[:500],'observation':observation,'jurisdiction':jurisdiction,'attempts':0,'usage':[]},config={'recursion_limit':12})
+        return graph.invoke({'query':observation[:500],'observation':observation,'jurisdiction':jurisdiction,'requested_jurisdiction':requested_jurisdiction or jurisdiction,'attempts':0,'usage':[]},config={'recursion_limit':12})

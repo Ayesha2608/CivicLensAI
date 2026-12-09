@@ -1,6 +1,7 @@
 """Real coordinate queries; SQLite fallback is spherical, not a PostGIS test."""
 from math import radians,sin,cos,asin,sqrt
 import os
+from typing import Literal
 import httpx
 from pydantic import Field,ValidationError
 from sqlalchemy import select,func,text
@@ -12,6 +13,8 @@ class PlaceMatch(Input):
     lat:float=Field(ge=-90,le=90,allow_inf_nan=False)
     lon:float=Field(ge=-180,le=180,allow_inf_nan=False)
     formatted:str=Field(min_length=1,max_length=350)
+    precision:Literal['place','approximate']='approximate'
+    city:str|None=Field(default=None,max_length=120)
 
 
 def search_places(query,key):
@@ -24,8 +27,12 @@ def search_places(query,key):
     rows=data.get('results',[]) if isinstance(data,dict) else []
     matches=[]
     for row in rows[:5]:
-        if row.get('country_code')!='pk':continue
-        try:matches.append(PlaceMatch.model_validate({name:row.get(name) for name in ('lat','lon','formatted')}))
+        if not isinstance(row,dict) or row.get('country_code')!='pk':continue
+        rank=row.get('rank')
+        confidence=rank.get('confidence') if isinstance(rank,dict) else None
+        specific=row.get('result_type') in ('amenity','building') and isinstance(confidence,(int,float)) and confidence>=0.7
+        place={name:row.get(name) for name in ('lat','lon','formatted','city')}
+        try:matches.append(PlaceMatch.model_validate(place|{'precision':'place' if specific else 'approximate'}))
         except ValidationError:continue
     return matches
 

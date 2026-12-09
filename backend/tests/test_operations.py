@@ -55,9 +55,26 @@ def test_place_lookup_is_optional_authenticated_and_returns_only_place_fields(cl
     monkeypatch.setattr('app.operations.search_places',lookup)
     assert client.get('/api/geography/search-settings').json()=={'enabled':True}
     assert client.post('/api/geography/search',json={'query':'Lahore Museum'}).json()==[
-        {'lat':31.56,'lon':74.31,'formatted':'Lahore Museum, Lahore'}]
+        {'lat':31.56,'lon':74.31,'formatted':'Lahore Museum, Lahore','precision':'approximate','city':None}]
     del client.headers['Authorization']
     assert client.post('/api/geography/search',json={'query':'Lahore Museum'}).status_code==401
+
+
+def test_geocoder_marks_broad_and_low_confidence_matches_as_approximate(monkeypatch):
+    import httpx
+    from app import geography
+
+    base={'lat':31.56,'lon':74.31,'country_code':'pk','city':'Lahore'}
+    results=[
+        base|{'formatted':'Lahore Museum','result_type':'amenity','rank':{'confidence':0.95}},
+        base|{'formatted':'Anarkali','result_type':'suburb','rank':{'confidence':0.99}},
+        base|{'formatted':'Some building','result_type':'building','rank':{'confidence':0.3}},
+    ]
+    client=httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(200,json={'results':results})))
+    monkeypatch.setattr(geography.httpx,'Client',lambda **_:client)
+    matches=geography.search_places('Lahore Museum','isolated-token')
+    assert [match.precision for match in matches]==['place','approximate','approximate']
+    assert matches[0].city=='Lahore'
 
 
 def test_workspace_assistant_shows_personal_orders_and_only_owned_complaints(client):

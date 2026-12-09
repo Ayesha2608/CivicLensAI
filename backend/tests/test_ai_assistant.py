@@ -258,7 +258,7 @@ def test_repeated_draft_sentences_are_removed_and_included_clarification_is_not_
                       'Pedestrians stepped into the road. no field action is requested.',
         'follow_up_topics':['extent'],
     },{}))
-    run=draft(client).json()
+    run=draft(client,files={'image':('test.jpg',jpeg_bytes(),'image/jpeg')}).json()
     assert run['result']['description'].casefold().count('no field action is requested')==1
     revised=client.post('/api/ai/report-drafts/'+run['id']+'/revise',
         headers={'Idempotency-Key':str(uuid4())},json={
@@ -342,3 +342,14 @@ def test_urdu_float_recording_can_be_corrected_without_regenerating_media(client
     assert result['transcript']=='درست متن'
     assert result['original_transcript']=='غلط متن'
     assert result['description']=='Water covered the road.'
+
+def test_written_observation_survives_an_ai_paraphrase(client,ai,monkeypatch):
+    notes='Pedestrians stepped into the road to avoid the pooled water.'
+    monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:ProviderResult({
+        'title':'Standing water','description':'Pedestrians stepped into the wet area.',
+        'follow_up_topics':[],
+    },{}))
+    response=client.post('/api/ai/report-drafts',headers={'Idempotency-Key':str(uuid4())},
+        data={'notes':notes,'allow_external_processing':'true'})
+    assert response.status_code==201,response.text
+    assert response.json()['result']['description']==notes

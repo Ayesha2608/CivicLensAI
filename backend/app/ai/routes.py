@@ -4,7 +4,7 @@ import json
 from uuid import UUID
 from fastapi import APIRouter,Depends,Header,HTTPException,Query,Request,Response
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func,select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..auth import admin,staff
@@ -35,7 +35,23 @@ def run_graph(request,db,observation,jurisdiction,category=None):
     index=index_for(request)
     provider=ProviderClient(live(request),observer=recorder(request.app.state.sessions))
     graph=build_graph(lambda query,scope:index.retrieve(db,query,scope,category=category),provider)
-    return execute_graph(graph,observation,jurisdiction)
+    area=jurisdiction.strip()
+    scope='Pakistan' if area.casefold()=='pakistan' else area
+    if scope!='Pakistan':
+        indexed_scope=db.scalar(select(KnowledgeDocument.jurisdiction).where(
+            KnowledgeDocument.active.is_(True),KnowledgeDocument.index_status=='indexed',
+            func.lower(KnowledgeDocument.jurisdiction)==area.lower(),
+        ).order_by((KnowledgeDocument.jurisdiction!=area),KnowledgeDocument.jurisdiction).limit(1))
+        scope=indexed_scope or scope
+    result=execute_graph(graph,observation,scope,requested_jurisdiction=area)
+    if not result.get('draft') and scope!='Pakistan':
+        fallback=execute_graph(graph,observation,'Pakistan',requested_jurisdiction=area)
+        fallback['usage']=result.get('usage',[])+fallback.get('usage',[])
+        result=fallback
+    if result.get('draft'):
+        result['draft']['guidance_jurisdiction']=result['jurisdiction']
+        result['draft']['guidance_fallback']=result['jurisdiction']!=scope
+    return result
 
 @router.get('/ai/capabilities')
 def capabilities(request: Request,user: User=Depends(staff)):
@@ -136,7 +152,7 @@ def assess(incident_id: str,request: Request,response: Response,data: AssessRequ
     incident=find(db,incident_id,user)
     if incident.version!=data.version:raise HTTPException(409,'Incident changed; reload before assessment')
     media=selected_media(db,data.media_ids,incident_id)
-    observation=json.dumps({'title':incident.title,'description':incident.description,'reviewed_media':media},ensure_ascii=False)
+    observation=json.dumps({'title':incident.title,'description':incident.description,'location_description':incident.location_description,'reviewed_media':media},ensure_ascii=False)
     if len(observation)>20000:raise HTTPException(413,'Assessment input exceeds 20,000 characters; select fewer media analyses')
     run=AssessmentRun(incident_id=incident.id,created_by=user.id,request_key=str(idempotency_key),request_hash=request_hash,incident_version=incident.version,
                       jurisdiction=data.jurisdiction,provider=settings.provider,model=settings.chat_model,media_ids=[str(key) for key in data.media_ids])

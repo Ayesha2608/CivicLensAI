@@ -131,7 +131,7 @@ class ProviderClient:
             raise ProviderError('speech_model_not_configured')
         data={'model':self.settings.speech_model,'response_format':'json','temperature':'0'}
         if language:data['language']=language
-        if language=='ur':data['prompt']='یہ اردو گفتگو ہے۔ اسے اردو رسم الخط میں لکھیں۔'
+        if language=='ur':data['prompt']='پاکستانی اردو، اردو رسم الخط۔ شہری مشاہدات: گلی، سڑک، فٹ پاتھ، نالی، کھڑا پانی، پیدل چلنے والے۔'
         raw=self._request('/audio/transcriptions',data=data,files={'file':('evidence.wav',payload,'audio/wav')})
         text=raw.get('text')
         if not isinstance(text,str) or not text.strip() or len(text)>20000:
