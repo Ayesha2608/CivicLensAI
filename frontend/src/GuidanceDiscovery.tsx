@@ -24,7 +24,7 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
   setBusy('search');setError('');setNotice('');setCandidates(null);setSkipped(0);setScope(null);
   try{
    const result=await api<DiscoveryResult>('/knowledge/discovery',json('POST',{
-    category:fields.get('category'),region:fields.get('region')
+    category:fields.get('category'),region:String(fields.get('region')??'').trim()
    }));
    setCandidates(result.candidates);setSkipped(result.skipped);
    setScope({searched_area:result.searched_area,used_fallback:result.used_fallback,search_error:result.search_error});
@@ -53,8 +53,13 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
      <select name="category">{['drainage','roads','lighting','waste'].map(item=><option key={item}>{label(item)}</option>)}</select>
     </Field>
     <Field name="region" title="Area to search">
-     <select name="region">{['Pakistan','Lahore','Punjab','Islamabad'].map(item=><option key={item}>{item}</option>)}</select>
+     <input name="region" list="guidance-areas" defaultValue="Pakistan" minLength={2} maxLength={100} required
+      aria-describedby="guidance-area-help"/>
     </Field>
+    <datalist id="guidance-areas">
+     {['Pakistan','Lahore','Punjab','Islamabad','Karachi','Peshawar','Quetta'].map(area=><option key={area} value={area}/>)}
+    </datalist>
+    <p id="guidance-area-help">Type any Pakistani city, district or province, or choose a suggestion.</p>
     <button className="button button-ink">{busy==='search'?'Searching official sites…':'Find official guidance'}</button>
    </fieldset>
   </form>

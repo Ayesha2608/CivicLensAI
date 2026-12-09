@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.ai import guidance,routes
 from app.ai.models import GuidanceCandidate,KnowledgeDocument
-from app.ai.providers import ProviderClient,ProviderError
+from app.ai.providers import ProviderClient,ProviderError,ProviderResult
 from app.ai.settings import AISettings
 from app.models import User
 from tests.test_operations import client
@@ -79,6 +79,40 @@ def test_search_timeout_uses_only_matching_official_starting_points(client,monke
     other=client.post('/api/knowledge/discovery',json={'category':'drainage','region':'Islamabad'}).json()
     assert other['candidates']==[] and not other['used_fallback']
     assert client.get('/api/knowledge/documents').json()==[]
+
+
+def test_discovery_searches_a_typed_city_and_keeps_the_official_host_allowlist(client,monkeypatch):
+    with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='admin'
+        db.commit()
+    monkeypatch.setattr(client.app.state,'ai_settings',SETTINGS)
+    searched=[]
+    checked=[]
+
+    def search(_,query,domains):
+        searched.append(query)
+        assert 'newkwsc.kwsc.gos.pk' in domains
+        return ProviderResult({'links':'https://unapproved.invalid/karachi'},{})
+
+    def download(_,url,category):
+        checked.append(url)
+        assert category=='drainage'
+        return None
+
+    monkeypatch.setattr(ProviderClient,'search_guidance',search)
+    monkeypatch.setattr(guidance,'download_guidance',download)
+    path='/api/knowledge/discovery'
+    karachi=client.post(path,json={'category':'drainage','region':'  karachi  '})
+    assert karachi.status_code==200,karachi.text
+    assert karachi.json()['searched_area']=='karachi'
+    assert karachi.json()['used_fallback']
+    assert checked==['https://newkwsc.kwsc.gos.pk/']
+    sukkur=client.post(path,json={'category':'drainage','region':'Sukkur, Sindh'})
+    assert sukkur.status_code==200,sukkur.text
+    assert sukkur.json()['searched_area']=='Sukkur, Sindh'
+    assert not sukkur.json()['used_fallback']
+    assert 'Sukkur, Sindh' in searched[-1]
+    assert client.post(path,json={'category':'drainage','region':'https://unapproved.invalid'}).status_code==422
 
 
 def test_official_origin_and_redirect_validation():

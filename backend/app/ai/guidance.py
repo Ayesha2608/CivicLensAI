@@ -9,6 +9,7 @@ from urllib.parse import unquote,urljoin,urlsplit,urlunsplit
 
 import httpx
 from fastapi import APIRouter,Depends,HTTPException,Request
+from pydantic import Field
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,11 @@ PUBLISHERS={
     'suthraapi.punjab.gov.pk':'Suthra Punjab',
     'cda.gov.pk':'Capital Development Authority',
     'www.cda.gov.pk':'Capital Development Authority',
+    'newkwsc.kwsc.gos.pk':'Karachi Water and Sewerage Corporation',
+    'www.lgkp.gov.pk':'Local Government Department, Khyber Pakhtunkhwa',
+    'qwasa.gob.pk':'Quetta Water and Sanitation Authority',
+    'www.qwasa.gob.pk':'Quetta Water and Sanitation Authority',
+    'www.ndma.gov.pk':'National Disaster Management Authority',
 }
 TOPICS={
     'drainage':('drainage','sewer','stormwater','waterlogging','drain'),
@@ -46,16 +52,20 @@ MAX_DOWNLOAD=8*1024*1024
 MAX_CANDIDATES=4
 PREVIEW_SECONDS=30*60
 OFFICIAL_STARTING_POINTS={
-    ('Lahore','drainage'):('https://pwasa.punjab.gov.pk/lahore',),
-    ('Punjab','waste'):('https://suthraapi.punjab.gov.pk/index.php',),
-    ('Pakistan','roads'):('https://nha.gov.pk/uploads/topics/16389470316461.pdf#page=40',),
-    ('Islamabad','lighting'):('https://www.cda.gov.pk/engineeringWing',),
+    ('lahore','drainage'):('https://pwasa.punjab.gov.pk/lahore',),
+    ('punjab','waste'):('https://suthraapi.punjab.gov.pk/index.php',),
+    ('pakistan','roads'):('https://nha.gov.pk/uploads/topics/16389470316461.pdf#page=40',),
+    ('islamabad','lighting'):('https://www.cda.gov.pk/engineeringWing',),
+    ('karachi','drainage'):('https://newkwsc.kwsc.gos.pk/',),
+    ('peshawar','drainage'):('https://www.lgkp.gov.pk/public/pages/wssc',),
+    ('peshawar','waste'):('https://www.lgkp.gov.pk/public/pages/wssc',),
+    ('quetta','drainage'):('https://www.qwasa.gob.pk/index.html',),
 }
 
 
 class GuidanceSearch(Input):
     category: Literal['drainage','roads','lighting','waste']
-    region: Literal['Pakistan','Lahore','Punjab','Islamabad']
+    region: str = Field(min_length=2,max_length=100,pattern=r"^[\p{L}][\p{L}\p{M}\p{N} .,'’()\-]*$")
 
 
 class GuidanceApproval(Input):
@@ -185,7 +195,7 @@ def discover_guidance(data: GuidanceSearch,request: Request,db: Session=Depends(
     throttle(db,'guidance-discovery:'+user.id,5,300)
     provider=ProviderClient(settings,observer=recorder(request.app.state.sessions))
     query=(f'Find guidance relevant to {data.region}, Pakistan, for {data.category}: '
-           f'{", ".join(TOPICS[data.category])}. Prefer official operating, inspection or maintenance documents.')
+           f'{", ".join(TOPICS[data.category])}. Prefer official operating, inspection or maintenance documents covering this area.')
     search_error=None
     try:
         links=provider.search_guidance(query,list(PUBLISHERS)).content['links']
@@ -200,7 +210,7 @@ def discover_guidance(data: GuidanceSearch,request: Request,db: Session=Depends(
     seen=set()
     used_fallback=False
     with httpx.Client(timeout=httpx.Timeout(7,connect=4),trust_env=False,follow_redirects=False) as client:
-        for fallback,source_list in ((False,urls),(True,OFFICIAL_STARTING_POINTS.get((data.region,data.category),()))):
+        for fallback,source_list in ((False,urls),(True,OFFICIAL_STARTING_POINTS.get((data.region.casefold(),data.category),()))):
             if fallback and candidates:break
             for url in source_list:
                 if url in seen:continue
