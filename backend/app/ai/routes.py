@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..auth import admin,staff
 from ..database import session
+from ..media import canonical_wav
 from ..models import User,Incident,Evidence,AuditRecord,now
 from ..routes import find,commit
 from ..schemas import IncidentOut
@@ -215,7 +216,7 @@ def analyze_media(evidence_id: str,data: Consent,request: Request,response: Resp
         raise HTTPException(409,'Media analysis could not be reserved')
     try:
         provider=ProviderClient(settings,observer=recorder(request.app.state.sessions))
-        result=provider.transcribe(payload) if kind=='transcript' else provider.inspect_image(payload,evidence.media_type)
+        result=provider.transcribe(canonical_wav(payload)) if kind=='transcript' else provider.inspect_image(payload,evidence.media_type)
         output=result.content if kind=='transcript' else VisionOutput.model_validate(result.content).model_dump()
         active_evidence(db,evidence_id,user).version+=1
         analysis.output=output;analysis.usage=result.usage;analysis.status='awaiting_review';commit(db)

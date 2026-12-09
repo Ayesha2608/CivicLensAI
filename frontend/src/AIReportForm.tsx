@@ -5,17 +5,18 @@ import {LocationFields,reportLocation} from './LocationFields';
 import {ReportForm} from './ReportForm';
 import {VoiceRecorder} from './VoiceRecorder';
 import {batchRequest,type KeyedRequest} from './operations';
-export type AssistantRun={id:string;kind:string;status:string;result:{title?:string;description?:string;transcript?:string;image_observations?:unknown;follow_up?:{topic:string;question:string}|null;clarifications?:{topic:string;question:string;answer:string|null;unknown:boolean}[];plan?:{summary:string;work_order_title:string;checklist:string[];citizen_update:string;limitations:string[]};assessment?:Assessment|null;grounding_reason?:string;stage?:string;retry_after_seconds?:number;work_order_id?:string;demo_only?:boolean;approval_available?:boolean;agent_review?:{supported:boolean;concerns:string[]};duplicate_candidates?:{incident_id:string;distance_m:number;similarity:number}[]};incident_id:string|null;incident_version:number|null;error_code:string|null;version:number};
+export type AssistantRun={id:string;kind:string;status:string;result:{title?:string;description?:string;transcript?:string;original_transcript?:string;image_observations?:unknown;follow_up?:{topic:string;question:string}|null;clarifications?:{topic:string;question:string;answer:string|null;unknown:boolean}[];plan?:{summary:string;work_order_title:string;checklist:string[];citizen_update:string;limitations:string[]};assessment?:Assessment|null;grounding_reason?:string;stage?:string;retry_after_seconds?:number;work_order_id?:string;demo_only?:boolean;approval_available?:boolean;agent_review?:{supported:boolean;concerns:string[]};duplicate_candidates?:{incident_id:string;distance_m:number;similarity:number}[]};incident_id:string|null;incident_version:number|null;error_code:string|null;version:number};
 export function AIReportForm({source,onCreated}:{source:'citizen'|'inspection';onCreated:(incident:Incident)=>void}){
  const [answer,setAnswer]=useState('');const [audioLanguage,setAudioLanguage]=useState('');const [audioBusy,setAudioBusy]=useState(false);const [manual,setManual]=useState(false),[notes,setNotes]=useState(''),[audio,setAudio]=useState<File|null>(null),[photo,setPhoto]=useState<File|null>(null),[draft,setDraft]=useState<AssistantRun|null>(null),[created,setCreated]=useState<Incident|null>(null),[phase,setPhase]=useState(''),[error,setError]=useState('');const reportForm=useRef<HTMLFormElement>(null),revisionKey=useRef<KeyedRequest|null>(null);const key=useRef<string|null>(null),analysisKey=useRef<string|null>(null),lock=useRef(false),uploaded=useRef(new Set<string>());
  function changed(){key.current=null;revisionKey.current=null;setAnswer('');setDraft(null);setError('');}
  async function generate(event:FormEvent){event.preventDefault();if(lock.current||audioBusy)return;lock.current=true;setPhase('Transcribing, reading your photo and drafting your report…');setError('');try{const data=new FormData();data.set('notes',notes);data.set('allow_external_processing','true');if(audio){data.set('audio',audio);if(audioLanguage)data.set('audio_language',audioLanguage);}if(photo)data.set('image',photo);key.current||=crypto.randomUUID();const run=await api<AssistantRun>('/ai/report-drafts',{method:'POST',headers:{'Idempotency-Key':key.current},body:data});setDraft(run);if(run.status==='failed')throw new Error('AI could not finish: '+label(run.error_code||'generation failed')+'. Start a new attempt or use manual reporting.');}catch(e){setError((e as Error).message);}finally{lock.current=false;setPhase('');}}
- async function revise(unknown:boolean){
-  if(!draft?.result.follow_up||!reportForm.current||lock.current||created)return;
+ async function revise(unknown:boolean,correctedTranscript?:string){
+  if(!draft||(!draft.result.follow_up&&!correctedTranscript)||!reportForm.current||lock.current||created)return;
   const form=new FormData(reportForm.current);
   const title=String(form.get('title')||'').trim(),description=String(form.get('description')||'').trim();
   if(title.length<3||description.length<5){setError('Enter a report title and description before revising.');return;}
-  const body={version:draft.version,title,description,answer:unknown?'':answer.trim(),unknown,allow_external_processing:true};
+  const body={version:draft.version,title,description,allow_external_processing:true,
+   ...(correctedTranscript?{corrected_transcript:correctedTranscript}:{answer:unknown?'':answer.trim(),unknown})};
   revisionKey.current=batchRequest(JSON.stringify({draft:draft.id,body}),revisionKey.current);
   lock.current=true;setPhase('Revising your draft…');setError('');
   try{
@@ -29,7 +30,7 @@ export function AIReportForm({source,onCreated}:{source:'citizen'|'inspection';o
      ? 'This draft changed in another session. Return to the latest draft before submitting.'
      : run.error_code==='description_needs_space'?'Shorten your description to make room for the observation.':'The AI could not revise this draft. You can retry or edit the saved draft.');
    }
-   revisionKey.current=null;setDraft(run);setAnswer('');
+   revisionKey.current=null;setDraft(run);if(!correctedTranscript)setAnswer('');
   }catch(cause){setError((cause as Error).message);}
   finally{lock.current=false;setPhase('');}
  }
@@ -42,7 +43,22 @@ export function AIReportForm({source,onCreated}:{source:'citizen'|'inspection';o
  <select name="audio_language" value={audioLanguage} onChange={event=>{setAudioLanguage(event.target.value);changed();}}>
   <option value="">Detect automatically</option><option value="ur">Urdu</option><option value="en">English</option>
  </select>
- </Field><VoiceRecorder disabled={!!phase} onBusyChange={setAudioBusy} onFile={file=>{setAudio(file);changed();}}/><Field name="notes" title="What did you notice? (optional)"><textarea name="notes" value={notes} maxLength={10000} rows={4} placeholder="Describe an actual observation, or let your recording and photo provide the context." onChange={e=>{setNotes(e.target.value);changed();}}/></Field><label className="op-field"><span>Add a photo (JPEG, PNG or WebP, up to 10 MiB)</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{setPhoto(e.target.files?.[0]||null);changed();}}/></label>{photo&&<p>Selected: {photo.name}</p>}<label className="op-check"><input type="checkbox" required/>Allow the configured AI provider to process these inputs and my confirmed report to generate a report draft, guidance-based assessment and action plan. Nothing is assigned or sent to other people automatically.</label><button className="button button-ink" disabled={audioBusy||(!notes.trim()&&!audio&&!photo)||draft?.status==='running'}>Generate my report</button></fieldset>{draft?.status==='running'&&<button type="button" onClick={async()=>{try{setDraft(await api<AssistantRun>('/ai/report-drafts/'+draft.id));}catch(e){setError((e as Error).message);}}}>Check draft progress</button>}{draft?.status==='failed'&&<button type="button" onClick={()=>{key.current=null;setDraft(null);setError('');}}>Start a new AI attempt</button>}<button type="button" className="button button-outline" disabled={!!phase} onClick={()=>setManual(true)}>Write a report manually instead</button></form>:<section className="surface detail-section"><h2>Your AI-generated report</h2><p>Check the facts, correct the draft, and tell us where it happened. The report is not submitted yet.</p>{draft.result.transcript&&<details><summary>Original voice transcript</summary><p>{draft.result.transcript}</p></details>}{draft.result.image_observations!=null&&<details><summary>What AI saw in your photo</summary><Result value={draft.result.image_observations}/></details>}{draft.result.follow_up&&!created&&<section className="op-card">
+ </Field><VoiceRecorder disabled={!!phase} onBusyChange={setAudioBusy} onFile={file=>{setAudio(file);changed();}}/><Field name="notes" title="What did you notice? (optional)"><textarea name="notes" value={notes} maxLength={10000} rows={4} placeholder="Describe an actual observation, or let your recording and photo provide the context." onChange={e=>{setNotes(e.target.value);changed();}}/></Field><label className="op-field"><span>Add a photo (JPEG, PNG or WebP, up to 10 MiB)</span><input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{setPhoto(e.target.files?.[0]||null);changed();}}/></label>{photo&&<p>Selected: {photo.name}</p>}<label className="op-check"><input type="checkbox" required/>Allow the configured AI provider to process these inputs and my confirmed report to generate a report draft, guidance-based assessment and action plan. Nothing is assigned or sent to other people automatically.</label><button className="button button-ink" disabled={audioBusy||(!notes.trim()&&!audio&&!photo)||draft?.status==='running'}>Generate my report</button></fieldset>{draft?.status==='running'&&<button type="button" onClick={async()=>{try{setDraft(await api<AssistantRun>('/ai/report-drafts/'+draft.id));}catch(e){setError((e as Error).message);}}}>Check draft progress</button>}{draft?.status==='failed'&&<button type="button" onClick={()=>{key.current=null;setDraft(null);setError('');}}>Start a new AI attempt</button>}<button type="button" className="button button-outline" disabled={!!phase} onClick={()=>setManual(true)}>Write a report manually instead</button></form>:<section className="surface detail-section"><h2>Your AI-generated report</h2><p>Check the facts, correct the draft, and tell us where it happened. The report is not submitted yet.</p>{draft.result.transcript&&<details>
+ <summary>{draft.result.original_transcript?'Corrected voice transcript':'Review voice transcript'}</summary>
+ <form className="op-form" onSubmit={event=>{
+  event.preventDefault();
+  const corrected=String(new FormData(event.currentTarget).get('corrected_transcript')||'').trim();
+  if(corrected&&corrected!==draft.result.transcript?.trim())void revise(false,corrected);
+ }}>
+  <fieldset disabled={!!phase||!!created}>
+   <Field key={draft.id+':voice'} name="corrected_transcript" title="Voice transcript" required={true}>
+    <textarea name="corrected_transcript" dir="auto" defaultValue={draft.result.transcript} required maxLength={20000} rows={3}/>
+   </Field>
+   <button className="button button-outline">Update draft from transcript</button>
+  </fieldset>
+ </form>
+ {draft.result.original_transcript&&<details><summary>Original automatic transcript</summary><p dir="auto">{draft.result.original_transcript}</p></details>}
+ </details>}{draft.result.image_observations!=null&&<details><summary>What AI saw in your photo</summary><Result value={draft.result.image_observations}/></details>}{draft.result.follow_up&&!created&&<section className="op-card">
   <h3>One detail that could help</h3>
   <form className="op-form" onSubmit={event=>{event.preventDefault();void revise(false);}}>
    <fieldset disabled={!!phase}>

@@ -119,17 +119,31 @@ def test_work_order_lifecycle_versioning_and_incident_resolution_guard(client):
     order=client.post(base+'/work-orders',json=payload)
     assert order.status_code==201
     url='/api/work-orders/'+order.json()['id']
+    assigned=client.get(base).json()
+    assert assigned['status']=='assigned'
+    assert assigned['assignee']=='isolated-staff-fixture'
     assert client.patch(url,json={'status':'completed','note':'Cannot skip start','version':1}).status_code==409
     assert client.patch(url,json={'status':'in_progress','note':'Work started','version':1}).status_code==200
     assert client.patch(url,json={'status':'completed','note':'Stale update','version':1}).status_code==409
-    assert client.get(base).json()['version']==3  # Creating work participates in incident concurrency checks.
-    assert client.patch(base+'/lifecycle',json={'status':'assigned','assignee':'Test team','reason':'Allocate work','version':3}).status_code==200
-    assert client.patch(base+'/lifecycle',json={'status':'in_progress','reason':'Work underway','version':4}).status_code==200
-    assert client.patch(base+'/lifecycle',json={'status':'resolved','reason':'Premature closure','version':5}).status_code==409
+    started=client.get(base).json()
+    assert started['status']=='in_progress'
+    assert not started['work_ready_to_close']
+    assert client.patch(base+'/lifecycle',json={
+        'status':'resolved','reason':'Premature closure','version':started['version'],
+    }).status_code==409
     done=client.patch(url,json={'status':'completed','note':'Work verified complete','version':2})
     assert done.status_code==200
     assert len(done.json()['events'])==3
-    assert client.patch(base+'/lifecycle',json={'status':'resolved','reason':'Verified and closed','version':5}).status_code==200
+    ready=client.get(base).json()
+    assert ready['work_ready_to_close'] and ready['status']=='in_progress'
+    resolved=client.patch(base+'/lifecycle',json={
+        'status':'resolved','reason':'Verified and closed','version':ready['version'],
+    })
+    assert resolved.status_code==200,resolved.text
+    assert [event['status'] for event in resolved.json()['events']]==[
+        'submitted','triaged','assigned','in_progress','resolved',
+    ]
+
 
 def test_work_orders_require_real_staff_assignees(client):
     record=incident(client)

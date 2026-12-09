@@ -129,7 +129,7 @@ class ProviderClient:
     def transcribe(self,payload: bytes,*,language: str | None=None) -> ProviderResult:
         if self.settings.provider!='groq' or not self.settings.speech_model:
             raise ProviderError('speech_model_not_configured')
-        data={'model':self.settings.speech_model,'response_format':'json'}
+        data={'model':self.settings.speech_model,'response_format':'json','temperature':'0'}
         if language:data['language']=language
         if language=='ur':data['prompt']='یہ اردو گفتگو ہے۔ اسے اردو رسم الخط میں لکھیں۔'
         raw=self._request('/audio/transcriptions',data=data,files={'file':('evidence.wav',payload,'audio/wav')})

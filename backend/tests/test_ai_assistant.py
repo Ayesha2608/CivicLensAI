@@ -303,3 +303,42 @@ def test_contradictory_reviewer_output_cannot_be_approved(client,ai,monkeypatch)
     assert client.post('/api/ai/assistance/'+run['id']+'/approve',json={
         'version':run['version'],'reason':'Attempted conflicting approval',
     }).status_code==409
+
+def test_urdu_float_recording_can_be_corrected_without_regenerating_media(client,ai,monkeypatch):
+    import io
+    import struct
+    import wave
+
+    samples=struct.pack('<80f',*([0.5]*80))
+    fmt=struct.pack('<HHIIHH',3,1,8000,32000,4,32)
+    chunks=b'WAVEfmt '+struct.pack('<I',len(fmt))+fmt+b'data'+struct.pack('<I',len(samples))+samples
+    audio=b'RIFF'+struct.pack('<I',len(chunks))+chunks
+
+    def transcribe(payload,*,language):
+        assert language=='ur'
+        with wave.open(io.BytesIO(payload)) as decoded:
+            assert decoded.getsampwidth()==2 and decoded.getnframes()==80
+        return ProviderResult({'text':'غلط متن'},{})
+
+    def chat(messages,**kwargs):
+        context=json.loads(messages[1]['content'])
+        description='Water covered the road.' if context['transcript']=='درست متن' else 'Water gathered nearby.'
+        return ProviderResult({'title':'Standing water','description':description,'follow_up_topics':[]},{})
+
+    monkeypatch.setattr(ai,'transcribe',transcribe)
+    monkeypatch.setattr(ai,'chat',chat)
+    draft=client.post('/api/ai/report-drafts',headers={'Idempotency-Key':str(uuid4())},
+                      data={'audio_language':'ur','allow_external_processing':'true'},
+                      files={'audio':('float.wav',audio,'audio/wav')}).json()
+    assert draft['status']=='draft' and draft['result']['follow_up'] is None
+    monkeypatch.setattr(ai,'transcribe',lambda *args,**kwargs:pytest.fail('Correction must not retranscribe audio'))
+    response=client.post('/api/ai/report-drafts/'+draft['id']+'/revise',
+        headers={'Idempotency-Key':str(uuid4())},json={
+            'version':draft['version'],'title':draft['result']['title'],
+            'description':draft['result']['description'],'corrected_transcript':'درست متن',
+            'allow_external_processing':True})
+    assert response.status_code==201,response.text
+    result=response.json()['result']
+    assert result['transcript']=='درست متن'
+    assert result['original_transcript']=='غلط متن'
+    assert result['description']=='Water covered the road.'

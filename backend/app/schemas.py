@@ -71,6 +71,10 @@ class IncidentOut(IncidentFields, ORMOutput):
     events: list[EventOut]
     evidence: list[EvidenceOut]
 
+class IncidentDetailOut(IncidentOut):
+    work_ready_to_close: bool
+
+
 class IncidentPage(BaseModel):
     items: list[IncidentOut]
     total: int

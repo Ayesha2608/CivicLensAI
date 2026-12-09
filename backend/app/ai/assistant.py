@@ -15,7 +15,7 @@ from ..database import session
 from ..auth import current_user,staff,throttle
 from ..routes import find,commit
 from ..schemas import IncidentCreate,IncidentOut,Input
-from ..media import validate_media,MAX_BYTES
+from ..media import canonical_wav,validate_media,MAX_BYTES
 from ..work_orders import build_order,lock_workload
 from ..operations_models import WorkOrder
 from ..operations_schemas import WorkCreate,WorkOut
@@ -68,6 +68,7 @@ REPORT_PROMPT=(
     'Attribute image observations to the photo and avoid presenting them as engineering findings. '
     'Write a concise description that combines overlapping details from all inputs. State each fact once. '
     'In a revision, integrate each new observation once, using the citizen\'s wording when possible. '
+    'When a citizen has corrected the transcript, use the corrected wording as the source for all voice observations. '
     'Preserve any explicit instruction that this is a simulation or that no field action is requested. '
     'An unknown answer is final for that topic unless the citizen volunteers more information. '
     'Do not invent coordinates, measurements, causes, severity, damage, completed work, or policy. '
@@ -90,6 +91,7 @@ class ReportRevision(Input):
     title:str=Field(min_length=3,max_length=160)
     description:str=Field(min_length=5,max_length=10000)
     answer:str=Field(default='',max_length=1000)
+    corrected_transcript:str|None=Field(default=None,min_length=1,max_length=20000)
     unknown:bool=False
     allow_external_processing:Literal[True]
 
@@ -194,7 +196,7 @@ def draft_report(request:Request,response:Response,notes:str=Form('',max_length=
     run,fresh=reserve(db,user,idempotency_key,'report',payload,response)
     if not fresh:return run
     try:
-        transcript=client.transcribe(files['audio'][0],language=audio_language).content['text'] if 'audio' in files else ''
+        transcript=client.transcribe(canonical_wav(files['audio'][0]),language=audio_language).content['text'] if 'audio' in files else ''
         vision=VisionOutput.model_validate(client.inspect_image(*files['image']).content).model_dump() if 'image' in files else None
         run.result=generate_report(client,{'notes':notes,'transcript':transcript,'image_observations':vision},[])
         run.status='draft';commit(db)
@@ -216,23 +218,37 @@ def revise_report(identifier:str,data:ReportRevision,request:Request,response:Re
                   db:Session=Depends(session),user:User=Depends(current_user)):
     parent=own_draft(db,identifier,user)
     follow_up=parent.result.get('follow_up')
-    if not follow_up:
-        raise HTTPException(409,'This draft has no pending follow-up question. You can edit it directly.')
-    if not data.unknown and not data.answer:
-        raise HTTPException(422,'Enter an observation or choose I don’t know')
-    previous=parent.result.get('clarifications',[])
-    normalized=data.answer.casefold().replace('’',"'").rstrip('.!? ')
-    unknown=data.unknown or normalized in {"i don't know","i do not know","not sure","i'm not sure","unknown"}
-    clarification=follow_up|{'answer':None if unknown else data.answer,'unknown':unknown}
-    clarifications=[*previous,clarification]
+    clarification=None
+    clarifications=list(parent.result.get('clarifications',[]))
     context={key:parent.result.get(key) for key in ('notes','transcript','image_observations')}
+    original_transcript=parent.result.get('original_transcript')
+    if original_transcript:
+        context['transcript_corrected']=True
+    if data.corrected_transcript is not None:
+        if not context['transcript']:
+            raise HTTPException(409,'This draft has no voice transcript to correct')
+        original_transcript=original_transcript or context['transcript']
+        context['transcript']=data.corrected_transcript
+        context['transcript_corrected']=True
+    else:
+        if not follow_up:
+            raise HTTPException(409,'This draft has no pending follow-up question. You can edit it directly.')
+        if not data.unknown and not data.answer:
+            raise HTTPException(422,'Enter an observation or choose I don’t know')
+        normalized=data.answer.casefold().replace('’',"'").rstrip('.!? ')
+        unknown=data.unknown or normalized in {"i don't know","i do not know","not sure","i'm not sure","unknown"}
+        clarification=follow_up|{'answer':None if unknown else data.answer,'unknown':unknown}
+        clarifications.append(clarification)
     prior={'title':data.title,'description':data.description}
     protected=set(parent.result.get('protected_fields',[]))
     protected.update(key for key,value in prior.items() if value!=parent.result[key])
-    if 'description' in protected and len(include_observations(data.description,[clarification]))>10000:
+    if 'description' in protected and clarification and len(include_observations(data.description,[clarification]))>10000:
         raise HTTPException(422,'Shorten your report description to make room for this observation.')
     client=provider(request)
-    run,fresh=reserve(db,user,idempotency_key,'report',{'parent':identifier,'revision':data.model_dump()},response)
+    revision=data.model_dump()
+    if data.corrected_transcript is None:
+        revision.pop('corrected_transcript')
+    run,fresh=reserve(db,user,idempotency_key,'report',{'parent':identifier,'revision':revision},response)
     if not fresh:return run
     db.refresh(parent)
     if parent.status!='draft' or parent.version!=data.version:
@@ -241,14 +257,17 @@ def revise_report(identifier:str,data:ReportRevision,request:Request,response:Re
         result=generate_report(client,context,clarifications,prior)
         for key in protected:
             result[key]=prior[key]
-        observations=[clarification] if 'description' in protected else clarifications
+        new_observations=[clarification] if clarification else []
+        observations=new_observations if 'description' in protected else clarifications
         expanded=include_observations(result['description'],observations)
         if len(expanded)>10000:
             # Keep the citizen's previous text and reserve room for their new detail.
-            expanded=include_observations(data.description,[clarification])
+            expanded=include_observations(data.description,new_observations)
         if len(expanded)>10000:
             raise ProviderError('description_needs_space')
         result['description']=expanded
+        if original_transcript:
+            result['original_transcript']=original_transcript
         run.result=result|{'parent_draft_id':identifier,'protected_fields':sorted(protected)}
         run.status='draft'
         parent.status='superseded'

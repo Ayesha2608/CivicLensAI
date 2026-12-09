@@ -5,7 +5,7 @@ from sqlalchemy import select,func,or_,text
 from sqlalchemy.orm import Session
 from .auth import staff
 from .database import session
-from .models import User,uid
+from .models import LifecycleEvent,User,uid
 from .operations_models import StaffAssignmentProfile,WorkOrder,WorkEvent
 from .operations_schemas import WorkCreate,WorkUpdate,WorkOut,WorkPage,WorkStatus,utc
 from .routes import find,commit
@@ -55,13 +55,33 @@ def select_assignment(db, category):
     return assignee_id,f'Automatically assigned to {username} for {category}: {load} of {capacity} open orders before assignment.'
 
 
+def follow_work_order(incident,assignee,work_status,actor_id):
+    current=incident.status
+    if assignee is None or current not in ('triaged','approved','assigned','in_progress'):
+        return
+    if work_status=='planned' and current in ('triaged','approved'):
+        status,reason='assigned','A maintenance work order was assigned.'
+    elif work_status in ('in_progress','completed') and current!='in_progress':
+        status,reason='in_progress','Maintenance work moved into progress.'
+    else:
+        return
+    events=incident.events
+    previous_assignee=incident.assignee
+    incident.status=status
+    incident.assignee=previous_assignee or assignee.username
+    events.append(LifecycleEvent(status=status,reason=reason,previous_assignee=previous_assignee,
+                                 assignee=incident.assignee,actor_id=actor_id))
+
+
 def build_order(db,incident,data,user,note):
     if data.assignee_id:
         assignee_id=str(data.assignee_id)
-        validate_assignee(db,assignee_id)
+        assignee=validate_assignee(db,assignee_id)
         decision='Manually assigned.'
     else:
         assignee_id,decision=select_assignment(db,data.assignment_category or incident.category)
+        assignee=db.get(User,assignee_id) if assignee_id else None
+    follow_work_order(incident,assignee,'planned',user.id)
     incident.version+=1
     order=WorkOrder(id=uid(),incident_id=incident.id,title=data.title,instructions=data.instructions,
                     assignee_id=assignee_id,due_at=utc(data.due_at) if data.due_at else None,created_by=user.id)
@@ -114,8 +134,13 @@ def update_order(order_id: str,data: WorkUpdate,db: Session=Depends(session),use
         raise HTTPException(409,'Assign a staff member before starting this work order')
     events=order.events  # Load before mutation so lazy-load autoflush cannot bypass commit's conflict handler.
     previous=order.assignee_id
+    assignee=validate_assignee(db,str(data.assignee_id)) if data.assignee_id else order.assignee
+    incident=find(db,order.incident_id,user)
+    follow_work_order(incident,assignee,data.status,user.id)
+    # Compete with closure and other incident changes through the same version.
+    incident.version+=1
     if data.assignee_id:
-        order.assignee=validate_assignee(db,str(data.assignee_id))
+        order.assignee=assignee
         order.assignee_id=str(data.assignee_id)
     order.status=data.status
     events.append(WorkEvent(actor_id=user.id,status=data.status,note=data.note,previous_assignee_id=previous,assignee_id=order.assignee_id))

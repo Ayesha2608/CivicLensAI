@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 from .models import Incident, LifecycleEvent
-from .schemas import IncidentCreate, IncidentOut, IncidentPage, LocationVerification, Transition, Source, Status
+from .schemas import IncidentCreate, IncidentOut, IncidentDetailOut, IncidentPage, LocationVerification, Transition, Source, Status
 from .auth import current_user, staff
 from .database import session
 from .models import AuditRecord,User
@@ -102,9 +102,19 @@ def geojson(db: Session = Depends(session), user: User=Depends(staff)):
                       .order_by(Incident.created_at.desc()).limit(1000)).all()
     return {'type':'FeatureCollection','features':[{'type':'Feature','geometry':{'type':'Point','coordinates':[i.longitude,i.latitude]},'properties':{'id':i.id,'title':i.title,'status':i.status}} for i in rows], 'limit':1000}
 
-@router.get('/incidents/{incident_id}', response_model=IncidentOut)
+def work_statuses(db,incident_id):
+    return set(db.scalars(select(WorkOrder.status).where(WorkOrder.incident_id==incident_id).distinct()))
+
+
+def incident_detail(db,incident):
+    statuses=work_statuses(db,incident.id) if incident.status in ('triaged','approved','assigned','in_progress') else set()
+    ready='completed' in statuses and not statuses.intersection({'planned','in_progress'})
+    return IncidentOut.model_validate(incident).model_dump()|{'work_ready_to_close':ready}
+
+
+@router.get('/incidents/{incident_id}', response_model=IncidentDetailOut)
 def detail(incident_id: str, db: Session = Depends(session), user: User=Depends(current_user)):
-    return find(db,incident_id,user)
+    return incident_detail(db,find(db,incident_id,user))
 
 @router.patch('/incidents/{incident_id}/location',response_model=IncidentOut)
 def verify_location(incident_id: str,data: LocationVerification,db: Session=Depends(session),user: User=Depends(staff)):
@@ -122,14 +132,17 @@ def verify_location(incident_id: str,data: LocationVerification,db: Session=Depe
     commit(db)
     return incident
 
-@router.patch('/incidents/{incident_id}/lifecycle', response_model=IncidentOut)
+@router.patch('/incidents/{incident_id}/lifecycle', response_model=IncidentDetailOut)
 def transition(incident_id: str, data: Transition, db: Session = Depends(session), user: User=Depends(staff)):
     incident = find(db,incident_id,user)
     if incident.version != data.version:
         raise HTTPException(409,'Incident changed; reload before retrying')
-    if data.status not in TRANSITIONS[incident.status]:
+    statuses=work_statuses(db,incident.id) if data.status in ('resolved','rejected') else set()
+    completed_legacy_work=(data.status=='resolved' and incident.status in ('triaged','approved','assigned')
+                           and 'completed' in statuses)
+    if data.status not in TRANSITIONS[incident.status] and not completed_legacy_work:
         raise HTTPException(409,'Invalid lifecycle transition')
-    if data.status in ('resolved','rejected') and db.scalar(select(WorkOrder.id).where(WorkOrder.incident_id==incident.id,WorkOrder.status.in_(['planned','in_progress'])).limit(1)):
+    if statuses.intersection({'planned','in_progress'}):
         raise HTTPException(409,'Complete or cancel open work orders before closing the incident')
     if data.status == 'assigned' and not data.assignee:
         raise HTTPException(422,'An assignee is required')
@@ -142,7 +155,7 @@ def transition(incident_id: str, data: Transition, db: Session = Depends(session
         incident.assignee = data.assignee
     events.append(LifecycleEvent(status=data.status,reason=data.reason, previous_assignee=previous_assignee, assignee=incident.assignee,actor_id=user.id))
     commit(db)
-    return incident
+    return incident_detail(db,incident)
 
 def counts(db):
     return dict(db.execute(select(Incident.status,func.count()).group_by(Incident.status)).all())
