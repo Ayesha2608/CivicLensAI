@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from app.ai import guidance,routes
 from app.ai.models import GuidanceCandidate,KnowledgeDocument
-from app.ai.providers import ProviderClient
+from app.ai.providers import ProviderClient,ProviderError
 from app.ai.settings import AISettings
 from app.models import User
 from tests.test_operations import client
@@ -28,9 +28,18 @@ def test_groq_search_uses_only_browser_search():
         assert body['tool_choice']=='required'
         assert 'response_format' not in body
         assert body['model']=='openai/gpt-oss-20b'
-        return httpx.Response(200,json={'choices':[{'message':{'content':SOURCE}}]})
+        return httpx.Response(200,json={'choices':[{'message':{
+            'content':SOURCE,'executed_tools':[{'output':'x'*(300*1024)}]
+        }}]})
     with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
         assert ProviderClient(SETTINGS,transport).search_guidance('Drainage Lahore',['pwasa.punjab.gov.pk']).content=={'links':SOURCE}
+
+
+def test_regular_chat_keeps_smaller_response_limit():
+    with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(
+        200,json={'padding':'x'*(300*1024)}))) as transport:
+        with pytest.raises(ProviderError,match='response_too_large'):
+            ProviderClient(SETTINGS,transport).chat([])
 
 
 def test_official_origin_and_redirect_validation():

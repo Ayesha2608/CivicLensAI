@@ -40,7 +40,7 @@ class ProviderClient:
         self.client=client
         self.observer=observer
 
-    def _request(self,path: str,**kwargs):
+    def _request(self,path: str,*,max_response_bytes: int=256*1024,**kwargs):
         self.settings.validate()
         if self.settings.mode!='live':
             raise ProviderError('not_configured')
@@ -54,7 +54,7 @@ class ProviderClient:
                 payload=bytearray()
                 for chunk in response.iter_bytes():
                     payload.extend(chunk)
-                    if len(payload)>256*1024:
+                    if len(payload)>max_response_bytes:
                         raise ProviderError('response_too_large')
                 result=json.loads(payload)
                 if not isinstance(result,dict):
@@ -69,7 +69,8 @@ class ProviderClient:
     def search_guidance(self,query: str,domains: list[str]):
         if self.settings.provider!='groq':
             raise ProviderError('web_search_unavailable')
-        raw=self._request('/chat/completions',json={
+        # Browser-search responses can include raw tool output as well as final links.
+        raw=self._request('/chat/completions',max_response_bytes=8*1024*1024,json={
             'model':'openai/gpt-oss-20b',
             'messages':[
                 {'role':'system','content':(
