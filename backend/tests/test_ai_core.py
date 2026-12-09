@@ -44,6 +44,39 @@ def test_provider_errors_do_not_expose_upstream_content(status):
             ProviderClient(settings(),transport).chat([])
     assert 'secret' not in str(error.value)
 
+
+def test_groq_chat_retries_once_after_a_short_cooldown(monkeypatch):
+    waits=[]
+    monkeypatch.setattr('app.ai.providers.time.sleep',waits.append)
+    responses=iter([
+        httpx.Response(429,headers={'Retry-After':'2'}),
+        httpx.Response(200,json={'choices':[{'message':{'content':'{"supported":true}'}}]})
+    ])
+    def handle(request):
+        assert json.loads(request.content)['max_tokens']==900
+        return next(responses)
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        assert ProviderClient(settings(),transport).chat([],max_tokens=900).content=={'supported':True}
+    assert waits==[2]
+
+
+def test_groq_chat_surfaces_long_cooldown_without_waiting(monkeypatch):
+    monkeypatch.setattr('app.ai.providers.time.sleep',lambda _:pytest.fail('Do not hold the request open'))
+    with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(429,headers={'Retry-After':'60'}))) as transport:
+        with pytest.raises(ProviderError) as error:
+            ProviderClient(settings(),transport).chat([])
+    assert error.value.code=='rate_limited' and error.value.retry_after==60
+
+
+def test_groq_receives_explicit_urdu_language_and_script_prompt():
+    def handle(request):
+        assert b'name="language"\r\n\r\nur\r\n' in request.content
+        assert 'اردو رسم الخط'.encode() in request.content
+        return httpx.Response(200,json={'text':'سڑک پر پانی کھڑا تھا'})
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        result=ProviderClient(settings(speech_model='whisper-large-v3'),transport).transcribe(b'fixture',language='ur')
+    assert result.content['text']=='سڑک پر پانی کھڑا تھا'
+
 def test_provider_rejects_malformed_json_and_no_network_without_key():
     with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(200,json={'choices':[{'message':{'content':'not JSON'}}]}))) as transport:
         with pytest.raises(ProviderError):
@@ -132,7 +165,7 @@ def test_context_only_guidance_is_cited_without_a_technical_conclusion():
            'end':len(passage),'page':3,'publisher':'Fixture publisher'}
 
     class Provider:
-        def chat(self,messages):
+        def chat(self,messages,**kwargs):
             prompt=messages[0]['content']
             if 'Evaluate whether' in prompt:
                 return ProviderResult({'sufficient':True,'refined_query':'','reason':'Relevant agency remit',

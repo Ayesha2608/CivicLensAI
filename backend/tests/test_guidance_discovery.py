@@ -42,6 +42,45 @@ def test_regular_chat_keeps_smaller_response_limit():
             ProviderClient(SETTINGS,transport).chat([])
 
 
+def test_groq_search_timeout_is_distinguished_from_invalid_json():
+    def handle(request):
+        raise httpx.ReadTimeout('fixture',request=request)
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        with pytest.raises(ProviderError,match='provider_timeout'):
+            ProviderClient(SETTINGS,transport).search_guidance('Drainage Lahore',[])
+    with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(200,text='not JSON'))) as transport:
+        with pytest.raises(ProviderError,match='invalid_provider_json'):
+            ProviderClient(SETTINGS,transport).search_guidance('Drainage Lahore',[])
+
+
+def test_search_timeout_uses_only_matching_official_starting_points(client,monkeypatch):
+    with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='admin'
+        db.commit()
+    monkeypatch.setattr(client.app.state,'ai_settings',SETTINGS)
+    def unavailable(*args):
+        raise ProviderError('provider_timeout')
+    monkeypatch.setattr(ProviderClient,'search_guidance',unavailable)
+    checked=[]
+    fetch=guidance.download_guidance
+    def download(_,url,category):
+        checked.append(url)
+        with httpx.Client(transport=httpx.MockTransport(lambda _:httpx.Response(
+            200,headers={'content-type':'text/html'},text=f'<title>Lahore fixture</title><p>{PASSAGE}</p>'
+        ))) as transport:
+            return fetch(transport,url,category)
+    monkeypatch.setattr(guidance,'download_guidance',download)
+    response=client.post('/api/knowledge/discovery',json={'category':'drainage','region':'Lahore'})
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert result['search_error']=='provider_timeout'
+    assert result['used_fallback'] and len(result['candidates'])==1
+    assert checked==['https://pwasa.punjab.gov.pk/lahore']
+    other=client.post('/api/knowledge/discovery',json={'category':'drainage','region':'Islamabad'}).json()
+    assert other['candidates']==[] and not other['used_fallback']
+    assert client.get('/api/knowledge/documents').json()==[]
+
+
 def test_official_origin_and_redirect_validation():
     for url in ('http://pwasa.punjab.gov.pk/','https://pwasa.punjab.gov.pk.evil.invalid/',
                 'https://pwasa.punjab.gov.pk@evil.invalid/','https://pwasa.punjab.gov.pk:8080/'):

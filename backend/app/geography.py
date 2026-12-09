@@ -1,7 +1,37 @@
 """Real coordinate queries; SQLite fallback is spherical, not a PostGIS test."""
 from math import radians,sin,cos,asin,sqrt
+import os
+import httpx
+from pydantic import Field,ValidationError
 from sqlalchemy import select,func,text
 from .models import Incident
+from .schemas import Input
+
+
+class PlaceMatch(Input):
+    lat:float=Field(ge=-90,le=90,allow_inf_nan=False)
+    lon:float=Field(ge=-180,le=180,allow_inf_nan=False)
+    formatted:str=Field(min_length=1,max_length=350)
+
+
+def search_places(query,key):
+    with httpx.Client(timeout=8,follow_redirects=False,trust_env=False) as client:
+        response=client.get('https://api.geoapify.com/v1/geocode/search',params={
+            'text':query,'filter':'countrycode:pk','limit':5,'format':'json','apiKey':key
+        })
+        response.raise_for_status()
+        data=response.json()
+    rows=data.get('results',[]) if isinstance(data,dict) else []
+    matches=[]
+    for row in rows[:5]:
+        if row.get('country_code')!='pk':continue
+        try:matches.append(PlaceMatch.model_validate({name:row.get(name) for name in ('lat','lon','formatted')}))
+        except ValidationError:continue
+    return matches
+
+
+def geocoding_key():
+    return os.getenv('GEOAPIFY_API_KEY','').strip()
 
 def haversine(lat1,lon1,lat2,lon2):
     if None in (lat1,lon1,lat2,lon2):

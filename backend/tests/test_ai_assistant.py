@@ -19,7 +19,7 @@ def ai(monkeypatch):
             if 'supported' in schema.get('properties',{}):return ProviderResult({'supported':True,'concerns':[]},{})
             if 'title' in schema.get('properties',{}):return ProviderResult({'title':'Isolated drainage draft','description':'Temporary test observation requiring inspection.','follow_up_topics':['extent','access']},{})
             return ProviderResult({'summary':'Inspect the reported issue before planning repairs.','work_order_title':'Inspect reported drainage issue','checklist':['Verify the reported condition on site.'],'citizen_update':'The report awaits staff review.','limitations':['No engineering severity has been established.']},{})
-        def transcribe(self,payload):return ProviderResult({'text':'Temporary spoken test observation'},{})
+        def transcribe(self,payload,**kwargs):return ProviderResult({'text':'Temporary spoken test observation'},{})
         def inspect_image(self,*args):return ProviderResult({'summary':'Temporary image test observation','limitations':['Test image only']},{})
     provider=Provider();monkeypatch.setattr('app.ai.assistant.provider',lambda request:provider)
     monkeypatch.setattr('app.ai.assistant.run_graph',lambda *args:{'evaluation':{'reason':'No applicable test guidance'}})
@@ -111,6 +111,24 @@ def test_failed_revision_keeps_previous_draft_and_retry_key_is_idempotent(client
     assert client.get(url).json()['status']=='draft'
 
 
+def test_urdu_selection_and_unedited_draft_preserve_a_missed_observation(client,ai,monkeypatch):
+    def transcribe(payload,*,language):
+        assert language=='ur'
+        return ProviderResult({'text':'سڑک پر پانی کھڑا تھا'},{})
+    monkeypatch.setattr(ai,'transcribe',transcribe)
+    run=client.post('/api/ai/report-drafts',headers={'Idempotency-Key':str(uuid4())},
+        data={'allow_external_processing':'true','audio_language':'ur'},
+        files={'audio':('test.wav',wav_bytes(),'audio/wav')}).json()
+    assert run['result']['transcript']=='سڑک پر پانی کھڑا تھا'
+    answer='Pedestrians stepped into the road.'
+    response=client.post('/api/ai/report-drafts/'+run['id']+'/revise',
+        headers={'Idempotency-Key':str(uuid4())},json={
+            'version':run['version'],'title':run['result']['title'],'description':run['result']['description'],
+            'allow_external_processing':True,'answer':answer})
+    assert response.status_code==201,response.text
+    assert response.json()['result']['description'].endswith(answer)
+
+
 def test_ai_report_without_pin_can_generate_an_inspection_plan(client,ai):
     run=draft(client).json()
     response=client.post('/api/ai/report-drafts/'+run['id']+'/submit',json={
@@ -151,6 +169,33 @@ def test_citizens_cannot_review_or_access_another_users_draft(client,ai):
 def test_provider_failure_is_persisted_without_fabrication(client,ai,monkeypatch):
     monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:(_ for _ in ()).throw(ProviderError('rate_limited')))
     run=draft(client).json();assert run['status']=='failed' and run['error_code']=='rate_limited' and not run['result']
+
+
+def test_retry_resumes_at_failed_reviewer_without_repeating_agents(client,ai,monkeypatch):
+    _,_,incident=confirmed(client)
+    calls=[]
+    original=ai.chat
+    def grounding(*args):
+        calls.append('assessment')
+        return {'evaluation':{'reason':'No applicable guidance'}}
+    def chat(messages,**kwargs):
+        if 'supported' in kwargs['schema']['properties']:
+            calls.append('review')
+            if calls.count('review')==1:raise ProviderError('rate_limited',retry_after=60)
+        else:
+            calls.append('plan')
+        return original(messages,**kwargs)
+    monkeypatch.setattr('app.ai.assistant.run_graph',grounding)
+    monkeypatch.setattr(ai,'chat',chat)
+    failed=plan(client,incident)
+    assert failed['status']=='failed'
+    assert failed['result']['stage']=='agent_review'
+    assert failed['result']['retry_after_seconds']==60
+    assert 'checkpoint' not in failed['result']
+    resumed=plan(client,incident)
+    assert resumed['status']=='awaiting_review'
+    assert calls==['assessment','plan','review','review']
+    assert client.get('/api/incidents/'+incident['id']).json()['status']=='submitted'
 
 def test_changed_incident_cannot_approve_stale_plan(client,ai):
     _,_,incident=confirmed(client);run=plan(client,incident)

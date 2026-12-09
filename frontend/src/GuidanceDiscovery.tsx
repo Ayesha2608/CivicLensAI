@@ -10,21 +10,24 @@ type Candidate={
  page:number|null;
  text:string;
 };
+type DiscoveryResult={candidates:Candidate[];skipped:number;searched_area:string;used_fallback:boolean;search_error:string|null};
 
 export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}){
  const [candidates,setCandidates]=useState<Candidate[]|null>(null);
+ const [scope,setScope]=useState<Pick<DiscoveryResult,'searched_area'|'used_fallback'|'search_error'>|null>(null);
  const [skipped,setSkipped]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
 
  async function search(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
   if(busy)return;
   const fields=new FormData(event.currentTarget);
-  setBusy('search');setError('');setNotice('');setCandidates(null);setSkipped(0);
+  setBusy('search');setError('');setNotice('');setCandidates(null);setSkipped(0);setScope(null);
   try{
-   const result=await api<{candidates:Candidate[];skipped:number}>('/knowledge/discovery',json('POST',{
+   const result=await api<DiscoveryResult>('/knowledge/discovery',json('POST',{
     category:fields.get('category'),region:fields.get('region')
    }));
    setCandidates(result.candidates);setSkipped(result.skipped);
+   setScope({searched_area:result.searched_area,used_fallback:result.used_fallback,search_error:result.search_error});
   }catch(cause){setError((cause as Error).message);}
   finally{setBusy('');}
  }
@@ -57,6 +60,11 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
   </form>
   {error&&<p className="error" role="alert">{error}</p>}
   {notice&&<p role="status">{notice}</p>}
+  {scope&&<p role="status">
+   Search area: {scope.searched_area}. {scope.search_error&&('Live search failed ('+label(scope.search_error)+'). ')}
+   {scope.used_fallback&&'CivicLens checked known agency pages for this area and topic. '}
+   Check the source for the exact area or service it covers.
+  </p>}
   {candidates?.length===0&&!notice&&<p>No suitable guidance could be verified for this search.</p>}
   {skipped>0&&<p>{skipped} {skipped===1?'result was':'results were'} unavailable or contained no usable text for this topic.</p>}
   {candidates?.map(candidate=><article className="op-card" key={candidate.id}>

@@ -45,6 +45,12 @@ TOPICS={
 MAX_DOWNLOAD=8*1024*1024
 MAX_CANDIDATES=4
 PREVIEW_SECONDS=30*60
+OFFICIAL_STARTING_POINTS={
+    ('Lahore','drainage'):('https://pwasa.punjab.gov.pk/lahore',),
+    ('Punjab','waste'):('https://suthraapi.punjab.gov.pk/index.php',),
+    ('Pakistan','roads'):('https://nha.gov.pk/uploads/topics/16389470316461.pdf#page=40',),
+    ('Islamabad','lighting'):('https://www.cda.gov.pk/engineeringWing',),
+}
 
 
 class GuidanceSearch(Input):
@@ -180,33 +186,42 @@ def discover_guidance(data: GuidanceSearch,request: Request,db: Session=Depends(
     provider=ProviderClient(settings,observer=recorder(request.app.state.sessions))
     query=(f'Find guidance relevant to {data.region}, Pakistan, for {data.category}: '
            f'{", ".join(TOPICS[data.category])}. Prefer official operating, inspection or maintenance documents.')
+    search_error=None
     try:
         links=provider.search_guidance(query,list(PUBLISHERS)).content['links']
     except ProviderError as error:
-        raise HTTPException(503,f'Web discovery is unavailable ({error.code}). Try again later.') from None
+        links=''
+        search_error=error.code
     urls=list(dict.fromkeys(url for match in re.findall(r'https://[^\s<>\[\]()"\']+',links)
                             if (url:=official_link(match.rstrip('.,;')))))[:MAX_CANDIDATES]
     expires=int(time.time())+PREVIEW_SECONDS
     candidates=[]
     skipped=0
+    seen=set()
+    used_fallback=False
     with httpx.Client(timeout=httpx.Timeout(7,connect=4),trust_env=False,follow_redirects=False) as client:
-        for url in urls:
-            try:
-                document=download_guidance(client,url,data.category)
-            except (httpx.HTTPError,ValueError,LookupError,ImportError,OSError):
-                # A corrupt or inaccessible source must not block the remaining candidates.
-                document=None
-            if document is None:
-                skipped+=1
-                continue
-            payload=document.model_dump(mode='json')
-            if any(candidate.document['source_url']==payload['source_url'] for candidate in candidates):
-                continue
-            candidates.append(GuidanceCandidate(created_by=user.id,expires_at=expires,document=payload))
+        for fallback,source_list in ((False,urls),(True,OFFICIAL_STARTING_POINTS.get((data.region,data.category),()))):
+            if fallback and candidates:break
+            for url in source_list:
+                if url in seen:continue
+                seen.add(url)
+                if fallback:used_fallback=True
+                try:
+                    document=download_guidance(client,url,data.category)
+                except (httpx.HTTPError,ValueError,LookupError,ImportError,OSError):
+                    document=None
+                if document is None:
+                    skipped+=1
+                    continue
+                payload=document.model_dump(mode='json')
+                if any(candidate.document['source_url']==payload['source_url'] for candidate in candidates):
+                    continue
+                candidates.append(GuidanceCandidate(created_by=user.id,expires_at=expires,document=payload))
     db.execute(delete(GuidanceCandidate).where(GuidanceCandidate.expires_at<=int(time.time())))
     db.add_all(candidates)
     db.commit()
-    return {'candidates':[{'id':candidate.id,**candidate.document} for candidate in candidates],'skipped':skipped}
+    return {'candidates':[{'id':candidate.id,**candidate.document} for candidate in candidates],
+            'skipped':skipped,'searched_area':data.region,'used_fallback':used_fallback,'search_error':search_error}
 
 
 @router.post('/knowledge/discovery/{candidate_id}/approve',response_model=KnowledgeOut)

@@ -3,6 +3,8 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import create_app
 from tests.helpers import authenticate_staff
+from app.models import User
+from app.operations_models import WorkOrder
 
 @pytest.fixture
 def client(tmp_path):
@@ -40,6 +42,53 @@ def test_description_only_report_waits_for_staff_location_verification(client):
     assert verified.json()['location_confidence']=='staff_confirmed'
     assert verified.json()['location_description']==payload['location_description']
     assert client.get('/api/incidents/geojson').json()['features'][0]['geometry']['coordinates']==[0,0]
+
+
+def test_place_lookup_is_optional_authenticated_and_returns_only_place_fields(client,monkeypatch):
+    monkeypatch.delenv('GEOAPIFY_API_KEY',raising=False)
+    assert client.get('/api/geography/search-settings').json()=={'enabled':False}
+    assert client.post('/api/geography/search',json={'query':'Lahore Museum'}).status_code==503
+    monkeypatch.setenv('GEOAPIFY_API_KEY','fixture-only')
+    def lookup(query,key):
+        assert query=='Lahore Museum' and key=='fixture-only'
+        return [{'lat':31.56,'lon':74.31,'formatted':'Lahore Museum, Lahore'}]
+    monkeypatch.setattr('app.operations.search_places',lookup)
+    assert client.get('/api/geography/search-settings').json()=={'enabled':True}
+    assert client.post('/api/geography/search',json={'query':'Lahore Museum'}).json()==[
+        {'lat':31.56,'lon':74.31,'formatted':'Lahore Museum, Lahore'}]
+    del client.headers['Authorization']
+    assert client.post('/api/geography/search',json={'query':'Lahore Museum'}).status_code==401
+
+
+def test_workspace_assistant_shows_personal_orders_and_only_owned_complaints(client):
+    path='/api/workspace/briefing'
+    other_report=incident(client)
+    actor=client.get('/api/auth/me').json()['id']
+    with client.app.state.sessions() as db:
+        colleague=User(username='second-worker',role='staff',password_hash='unused')
+        db.add(colleague);db.flush()
+        for name,assignee,status in [('My overdue test',actor,'planned'),
+                                     ('My completed test',actor,'completed'),
+                                     ('Colleague overdue test',colleague.id,'planned')]:
+            db.add(WorkOrder(incident_id=other_report['id'],title=name,instructions='Fixture only',
+                             created_by=actor,assignee_id=assignee,status=status,due_at='2000-01-01T00:00:00+00:00'))
+        db.commit()
+    overdue=client.get(path+'?view=overdue').json()
+    assert overdue['counts']=={'open':1,'overdue':1,'completed':1,'due_soon':0}
+    assert overdue['awaiting_review']==1
+    assert [row['title'] for row in overdue['orders']]==['My overdue test']
+    assert [row['title'] for row in client.get(path+'?view=completed').json()['orders']]==['My completed test']
+    credentials={'username':'briefing-citizen','password':'Isolated demo password 123!'}
+    assert client.post('/api/auth/register',json=credentials).status_code==201
+    token=client.post('/api/auth/login',json=credentials).json()['access_token']
+    client.headers['Authorization']='Bearer '+token
+    assert client.get(path).json()=={'role':'citizen','updates':[]}
+    owned=incident(client)
+    briefing=client.get(path+'?view=overdue').json()
+    assert set(briefing)=={'role','updates'}
+    assert [item['id'] for item in briefing['updates']]==[owned['id']]
+    assert briefing['updates'][0]['status']=='submitted'
+    assert briefing['updates'][0]['reason']
 
 def test_batch_creates_only_requested_incidents_and_is_idempotent(client):
     payload={'items':[observation(),observation(create_incident=False,condition='no_issue_found')]}

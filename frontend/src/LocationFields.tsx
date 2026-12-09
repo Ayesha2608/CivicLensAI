@@ -1,8 +1,15 @@
 import {useEffect,useRef,useState} from 'react';
 import type {CircleMarker,Map as LeafletMap} from 'leaflet';
-import {Field} from './OperationUI';
+import {Field,useResource} from './OperationUI';
+import {api,json} from './api';
 
 type Point=[number,number];
+type Place={lat:number;lon:number;formatted:string};
+const cityCenters:Record<string,Point>={
+ Lahore:[31.55,74.34],Karachi:[24.86,67.01],Islamabad:[33.69,73.06],
+ Rawalpindi:[33.60,73.07],Faisalabad:[31.42,73.08],Multan:[30.16,71.52],
+ Peshawar:[34.01,71.58],Quetta:[30.18,66.97]
+};
 
 export function reportLocation(form:FormData){
  const description=String(form.get('location_description')||'').trim();
@@ -25,6 +32,9 @@ export function LocationFields({allowDescription=true}:{allowDescription?:boolea
  const [accuracy,setAccuracy]=useState<number|null>(null),[locating,setLocating]=useState(false),[confirmed,setConfirmed]=useState(false);
  const container=useRef<HTMLDivElement>(null),map=useRef<LeafletMap|null>(null),marker=useRef<CircleMarker|null>(null);
  const latestPoint=useRef<Point|null>(null),locationRequest=useRef(0);
+ const [city,setCity]=useState(''),[query,setQuery]=useState(''),[placeLabel,setPlaceLabel]=useState('');
+ const [results,setResults]=useState<Place[]|null>(null),[searching,setSearching]=useState(false);
+ const searchSettings=useResource<{enabled:boolean}>('/geography/search-settings');
 
  function choose(lat:number,lon:number){
   setLatitude(String(lat));setLongitude(String(lon));setConfirmed(false);
@@ -36,7 +46,7 @@ export function LocationFields({allowDescription=true}:{allowDescription?:boolea
   void import('leaflet').then(L=>{
    if(disposed||!container.current)return;
    const point=latestPoint.current;
-   const view=L.map(container.current,{scrollWheelZoom:false}).setView(point||[30.4,69.3],point?15:5);
+   const view=L.map(container.current,{scrollWheelZoom:false}).setView(point||cityCenters[city]||[30.4,69.3],point?16:city?13:6);
    map.current=view;
    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
     maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -50,7 +60,7 @@ export function LocationFields({allowDescription=true}:{allowDescription?:boolea
    });
   }).catch(()=>{if(!disposed)setError('The map could not load. Try another location option.');});
   return()=>{disposed=true;map.current?.remove();map.current=null;marker.current=null;};
- },[showMap,mode]);
+ },[showMap,mode,city]);
 
  useEffect(()=>{
   const point:Point|null=latitude&&longitude&&Math.abs(Number(latitude))<=90&&Math.abs(Number(longitude))<=180
@@ -70,12 +80,29 @@ export function LocationFields({allowDescription=true}:{allowDescription?:boolea
   navigator.geolocation.getCurrentPosition(position=>{
    if(request!==locationRequest.current)return;
    setLocating(false);setAccuracy(Math.ceil(position.coords.accuracy));
+   setPlaceLabel('');
    choose(position.coords.latitude,position.coords.longitude);
    map.current?.setView([position.coords.latitude,position.coords.longitude],16);
   },()=>{
    if(request!==locationRequest.current)return;
    setLocating(false);setError('Your location was unavailable. Allow location access or use another location option.');
   },{enableHighAccuracy:true,timeout:10000,maximumAge:0});
+ }
+
+ async function findPlaces(){
+  if(query.trim().length<3||searching)return;
+  setSearching(true);setError('');setResults(null);
+  try{setResults(await api<Place[]>('/geography/search',json('POST',{query:query.trim()})));}
+  catch(cause){setError((cause as Error).message);}
+  finally{setSearching(false);}
+ }
+
+ function selectPlace(place:Place){
+  locationRequest.current++;setLocating(false);setAccuracy(null);
+  setPlaceLabel(place.formatted.slice(0,300));setResults(null);
+  choose(place.lat,place.lon);
+  map.current?.setView([place.lat,place.lon],17);
+  setShowMap(true);
  }
 
  return <section className="op-card" aria-label="Report location">
@@ -92,6 +119,33 @@ export function LocationFields({allowDescription=true}:{allowDescription?:boolea
    <Field name="location_description" title="Street, neighbourhood or nearby landmark" minLength={3} maxLength={300}/>
    <p>Staff can use this description to investigate. A marker will appear after the location is confirmed.</p>
   </>:<>
+   <Field name="map_city" title="Jump to a city">
+    <select name="map_city" value={city} onChange={event=>{
+     const next=event.target.value;
+     setCity(next);
+     if(next){
+      locationRequest.current++;setLocating(false);setAccuracy(null);setPlaceLabel('');
+      setLatitude('');setLongitude('');setConfirmed(false);setShowMap(true);
+     }
+    }}>
+     <option value="">Choose a city</option>
+     {Object.keys(cityCenters).map(name=><option key={name}>{name}</option>)}
+    </select>
+   </Field>
+   {searchSettings.data?.enabled&&<>
+    <Field name="place_query" title="Find a street or public landmark" required={false}>
+     <input name="place_query" value={query} disabled={searching} maxLength={160} placeholder="e.g. Lahore Museum, Lahore"
+      onChange={event=>{setQuery(event.target.value);setResults(null);}}
+      onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();void findPlaces();}}}/>
+    </Field>
+    <button type="button" className="button button-outline" disabled={searching||query.trim().length<3} onClick={()=>void findPlaces()}>
+     {searching?'Searching…':'Find on map'}
+    </button>
+    <p>Use a street or public landmark and check the suggested pin. <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">Search by Geoapify</a> receives the search text.</p>
+    {results?.length===0&&<p role="status">No matches found. Try a nearby landmark or drop a pin.</p>}
+    {results?.map(place=><button type="button" className="button button-outline" key={place.formatted+place.lat+place.lon} onClick={()=>selectPlace(place)}>{place.formatted}</button>)}
+   </>}
+   {placeLabel&&<><p>Suggested place: {placeLabel}</p><input type="hidden" name="location_description" value={placeLabel}/></>}
    <div className="form-actions">
     <button type="button" className="button button-outline" onClick={()=>setShowMap(value=>!value)}>{showMap?'Hide map':'Drop a pin'}</button>
     <button type="button" className="button button-outline" disabled={locating} onClick={locate}>{locating?'Finding your location…':'Use my location'}</button>

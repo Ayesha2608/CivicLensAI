@@ -151,7 +151,7 @@ def build_graph(retrieve,provider):
         from langsmith import tracing_context
     except ImportError:
         raise DependencyUnavailable('Install requirements-ai.txt to enable LangChain/LangGraph assessment') from None
-    chain=RunnableLambda(lambda messages:provider.chat(messages))
+    chain=RunnableLambda(lambda messages:provider.chat(messages,max_tokens=1400))
     def invoke(messages):
         # Provider metadata is recorded separately; never export raw citizen text automatically.
         with tracing_context(enabled=False):return chain.invoke(messages)

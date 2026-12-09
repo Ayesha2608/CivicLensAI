@@ -1,0 +1,15 @@
+.workspace-assistant{position:fixed;right:clamp(.75rem,3vw,2rem);bottom:1rem;z-index:450;display:grid;justify-items:end;gap:.65rem}
+.workspace-assistant-panel{width:min(26rem,calc(100vw - 1.5rem));max-height:min(34rem,calc(100dvh - 6rem));overflow:auto;background:#f9faf4;color:#132523;border:1px solid #d7ddcc;border-radius:1rem;padding:1rem;box-shadow:0 1rem 3rem #11242128}
+.workspace-assistant-panel header{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+.workspace-assistant-panel h2{font-size:1.1rem}
+.workspace-assistant-panel .assistant-message{background:#e1ebd1;padding:.7rem;border-radius:.65rem}
+.workspace-assistant-panel p{margin:.55rem 0}
+.workspace-assistant-panel ul{list-style:none;padding:0}
+.workspace-assistant-panel li{border-top:1px solid #d7ddcc;padding:.6rem 0}
+.workspace-assistant-panel li p{margin:.25rem 0}
+.workspace-assistant-panel a{text-decoration:underline;text-underline-offset:.2rem}
+.assistant-topics{display:flex;flex-wrap:wrap;gap:.35rem}
+.assistant-topics .button{min-height:2rem;padding:.3rem .55rem;font-size:.8rem}
+.assistant-topics button[aria-pressed=true]{background:#e1ebd1}
+.assistant-launcher{box-shadow:0 .25rem 1.3rem #11242136}
+.assistant-launcher span{border-radius:99px;background:#d7f883;color:#132523;padding:0 .45rem}

@@ -1,20 +1,41 @@
 from datetime import date,datetime,timedelta,timezone
 from typing import Literal
+import httpx
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import AwareDatetime,Field
 from sqlalchemy import select,func,delete
 from sqlalchemy.orm import Session
-from .auth import admin,staff
+from .auth import admin,current_user,staff,throttle
 from .database import session
 from .models import AuthSession,User,Incident,AuditRecord
 from .operations_models import DuplicateReview,StaffAssignmentProfile
 from .operations_schemas import Category,Classification,ReviewCreate,ReviewOut,NearbyPage,utc
 from .schemas import IncidentOut,Status,Input
-from .geography import nearby
+from .geography import PlaceMatch,geocoding_key,nearby,search_places
 from .routes import find,commit
 from .work_orders import lock_workload
 
 router=APIRouter(tags=['Geography and operations'])
+
+
+class PlaceSearch(Input):
+    query:str=Field(min_length=3,max_length=160)
+
+
+@router.get('/geography/search-settings')
+def place_search_settings(user: User=Depends(current_user)):
+    return {'enabled':bool(geocoding_key())}
+
+
+@router.post('/geography/search',response_model=list[PlaceMatch])
+def lookup_places(data:PlaceSearch,db:Session=Depends(session),user:User=Depends(current_user)):
+    key=geocoding_key()
+    if not key:raise HTTPException(503,'Address search is unavailable. Choose a city, drop a pin, or describe the location.')
+    throttle(db,'place-search:'+user.id,6,60)
+    throttle(db,'place-search:all',45,60)
+    try:return search_places(data.query,key)
+    except (httpx.HTTPError,ValueError,TypeError,AttributeError):
+        raise HTTPException(503,'Address search could not finish. Try again or choose another location method.') from None
 
 class AssignmentProfileInput(Input):
     specialties: set[Literal['roads','drainage','waste','lighting','other']]=Field(max_length=5)

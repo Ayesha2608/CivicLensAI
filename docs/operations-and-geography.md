@@ -38,6 +38,10 @@ Administrators can revoke pending invitations and remove staff access from an ex
 
 Citizens can drop a pin, use a device location they confirm, or enter coordinates. They can also report a street or landmark without a pin. Description-only reports stay visible in the incident register with an unverified location and are excluded from map markers and proximity searches until staff verify a location. Staff verification records an audit reason and keeps the original description. Inspection reports still require coordinates.
 
+The pin picker has city shortcuts that move the viewport without selecting an incident location. Set the optional backend-only `GEOAPIFY_API_KEY` to enable explicit street and public-landmark search in Pakistan. The provider receives the search text only when the user requests a lookup. Search results move the map and suggest a pin that the user must confirm. City shortcuts and description-only entry are available without the key.
+
+The workspace assistant displays saved status updates for a citizen's own reports. Staff see their own open, due, overdue and completed work and the size of the shared intake review queue. The assistant refreshes in the visible workspace and uses database records directly.
+
 `PATCH /api/incidents/{id}/classification` requires `category`, `reason`, and current `version`. Allowed categories: `unclassified`, `roads`, `drainage`, `waste`, `lighting`, `other`. This is recorded as a human action with old/new values in the audit table, not an AI assessment.
 
 `GET /api/incidents` adds `category` and literal case-insensitive `q` search over title/description to the existing source/status/pagination filters. Citizens remain restricted to their own records. SQL wildcard characters in `q` are treated literally.

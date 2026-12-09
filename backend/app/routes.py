@@ -1,4 +1,5 @@
 from typing import Literal
+from datetime import datetime,timedelta,timezone
 from sqlalchemy import case
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select, func, or_
@@ -11,7 +12,7 @@ from .auth import current_user, staff
 from .database import session
 from .models import AuditRecord,User
 from .operations_models import WorkOrder
-from .operations_schemas import Category
+from .operations_schemas import Category,utc
 
 router = APIRouter()
 TRANSITIONS = {'submitted':{'triaged','rejected'}, 'triaged':{'approved','assigned','rejected'}, 'approved':{'assigned','triaged','rejected'}, 'assigned':{'in_progress','triaged'}, 'in_progress':{'resolved','triaged'}, 'resolved':{'triaged'}, 'rejected':{'triaged'}}
@@ -35,6 +36,35 @@ def health(request: Request,db: Session = Depends(session)):
     except SQLAlchemyError:
         raise HTTPException(503,'Database unavailable') from None
     return {'status':'ok','ai_mode':request.app.state.ai_settings.mode}
+
+
+@router.get('/workspace/briefing')
+def workspace_briefing(view: Literal['open','overdue','completed']='open',
+                       db: Session=Depends(session),user: User=Depends(current_user)):
+    if user.role=='citizen':
+        # Rank by the latest update so an older report with new activity appears first.
+        latest_id=select(LifecycleEvent.id).where(LifecycleEvent.incident_id==Incident.id).order_by(
+            LifecycleEvent.created_at.desc(),LifecycleEvent.id.desc()).limit(1).correlate(Incident).scalar_subquery()
+        rows=db.execute(select(Incident.id,Incident.title,Incident.status,LifecycleEvent.reason,
+            func.coalesce(LifecycleEvent.created_at,Incident.created_at).label('updated_at'))
+            .outerjoin(LifecycleEvent,LifecycleEvent.id==latest_id).where(Incident.owner_id==user.id)
+            .order_by(func.coalesce(LifecycleEvent.created_at,Incident.created_at).desc(),Incident.id).limit(3)).mappings().all()
+        return {'role':'citizen','updates':[dict(row) for row in rows]}
+
+    current=datetime.now(timezone.utc)
+    active=WorkOrder.status.in_(['planned','in_progress'])
+    filters={'open':active,'overdue':active & (WorkOrder.due_at<utc(current)),
+             'completed':WorkOrder.status=='completed'}
+    mine=WorkOrder.assignee_id==user.id
+    counts=db.execute(select(*(func.count(case((condition,1))).label(name) for name,condition in filters.items()),
+        func.count(case((active & (WorkOrder.due_at>=utc(current)) &
+                         (WorkOrder.due_at<=utc(current+timedelta(hours=48))),1))).label('due_soon'))
+        .where(mine)).mappings().one()
+    orders=db.execute(select(WorkOrder.id,WorkOrder.incident_id,WorkOrder.title,WorkOrder.status,WorkOrder.due_at)
+        .where(mine,filters[view]).order_by(WorkOrder.due_at.asc().nulls_last(),WorkOrder.created_at.desc()).limit(5)
+        ).mappings().all()
+    awaiting=db.scalar(select(func.count()).select_from(Incident).where(Incident.status=='submitted'))
+    return {'role':'staff','counts':dict(counts),'awaiting_review':awaiting,'orders':[dict(row) for row in orders]}
 
 @router.post('/incidents', response_model=IncidentOut, status_code=201)
 def create(data: IncidentCreate, db: Session = Depends(session), user: User=Depends(current_user)):

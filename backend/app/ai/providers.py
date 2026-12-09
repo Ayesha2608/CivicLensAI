@@ -7,8 +7,9 @@ import httpx
 from .settings import AISettings
 
 class ProviderError(Exception):
-    def __init__(self,code: str):
+    def __init__(self,code: str,retry_after: int | None=None):
         self.code=code
+        self.retry_after=retry_after
         super().__init__(f'AI provider request failed ({code}); no result was fabricated')
 
 @dataclass
@@ -34,34 +35,46 @@ def observed(operation):
     return decorate
 
 class ProviderClient:
-    """Fixed provider origins; no arbitrary URLs, redirects, automatic retries or key logging."""
+    """Fixed provider origins with a bounded retry for short Groq cooldowns."""
     def __init__(self,settings: AISettings,client: httpx.Client | None=None,observer=None):
         self.settings=settings
         self.client=client
         self.observer=observer
 
-    def _request(self,path: str,*,max_response_bytes: int=256*1024,**kwargs):
+    def _request(self,path: str,*,max_response_bytes: int=256*1024,timeout_seconds: int=60,**kwargs):
         self.settings.validate()
         if self.settings.mode!='live':
             raise ProviderError('not_configured')
         origin={'groq':'https://api.groq.com/openai/v1','huggingface':'https://router.huggingface.co/v1'}[self.settings.provider]
         own=self.client is None
-        client=self.client or httpx.Client(timeout=httpx.Timeout(60,connect=10),follow_redirects=False,trust_env=False)
+        client=self.client or httpx.Client(timeout=httpx.Timeout(timeout_seconds,connect=10),follow_redirects=False,trust_env=False)
         try:
-            with client.stream('POST',origin+path,headers={'Authorization':'Bearer '+self.settings.api_key},**kwargs) as response:
-                if response.status_code!=200:
-                    raise ProviderError('rate_limited' if response.status_code==429 else 'authentication' if response.status_code in (401,403) else 'upstream_error')
-                payload=bytearray()
-                for chunk in response.iter_bytes():
-                    payload.extend(chunk)
-                    if len(payload)>max_response_bytes:
-                        raise ProviderError('response_too_large')
-                result=json.loads(payload)
-                if not isinstance(result,dict):
-                    raise ProviderError('invalid_response')
-                return result
-        except (httpx.HTTPError,UnicodeError,json.JSONDecodeError) as error:
-            raise ProviderError('transport_or_json_error') from None
+            for attempt in range(2):
+                with client.stream('POST',origin+path,headers={'Authorization':'Bearer '+self.settings.api_key},**kwargs) as response:
+                    if response.status_code==429:
+                        value=response.headers.get('Retry-After','').strip()
+                        delay=int(value) if value.isascii() and value.isdecimal() and len(value)<=8 else None
+                        if self.settings.provider!='groq' or path!='/chat/completions' or attempt or delay is None or delay>3:
+                            raise ProviderError('rate_limited',retry_after=delay)
+                    elif response.status_code!=200:
+                        raise ProviderError('authentication' if response.status_code in (401,403) else 'upstream_error')
+                    else:
+                        payload=bytearray()
+                        for chunk in response.iter_bytes():
+                            payload.extend(chunk)
+                            if len(payload)>max_response_bytes:
+                                raise ProviderError('response_too_large')
+                        result=json.loads(payload)
+                        if not isinstance(result,dict):
+                            raise ProviderError('invalid_response')
+                        return result
+                time.sleep(max(1,delay))
+        except httpx.TimeoutException:
+            raise ProviderError('provider_timeout') from None
+        except httpx.HTTPError:
+            raise ProviderError('provider_connection_error') from None
+        except (UnicodeError,json.JSONDecodeError):
+            raise ProviderError('invalid_provider_json') from None
         finally:
             if own:client.close()
 
@@ -70,7 +83,7 @@ class ProviderClient:
         if self.settings.provider!='groq':
             raise ProviderError('web_search_unavailable')
         # Browser-search responses can include raw tool output as well as final links.
-        raw=self._request('/chat/completions',max_response_bytes=8*1024*1024,json={
+        raw=self._request('/chat/completions',max_response_bytes=8*1024*1024,timeout_seconds=25,json={
             'model':'openai/gpt-oss-20b',
             'messages':[
                 {'role':'system','content':(
@@ -94,9 +107,9 @@ class ProviderClient:
         return ProviderResult({'links':content},{})
 
     @observed('chat')
-    def chat(self,messages: list,model: str | None=None,schema: dict | None=None) -> ProviderResult:
+    def chat(self,messages: list,model: str | None=None,schema: dict | None=None,*,max_tokens: int=4096) -> ProviderResult:
         selected_model=model or self.settings.chat_model
-        payload={'model':selected_model,'messages':messages,'temperature':0,'max_tokens':4096,'response_format':{'type':'json_object'}}
+        payload={'model':selected_model,'messages':messages,'temperature':0,'max_tokens':max_tokens,'response_format':{'type':'json_object'}}
         if self.settings.provider=='groq' and selected_model in ('openai/gpt-oss-20b','openai/gpt-oss-120b'):
             payload.update(reasoning_effort='low',include_reasoning=False)
             if schema:
@@ -112,10 +125,13 @@ class ProviderClient:
             raise ProviderError('invalid_structured_response') from None
 
     @observed('transcription')
-    def transcribe(self,payload: bytes) -> ProviderResult:
+    def transcribe(self,payload: bytes,*,language: str | None=None) -> ProviderResult:
         if self.settings.provider!='groq' or not self.settings.speech_model:
             raise ProviderError('speech_model_not_configured')
-        raw=self._request('/audio/transcriptions',data={'model':self.settings.speech_model,'response_format':'json'},files={'file':('evidence.wav',payload,'audio/wav')})
+        data={'model':self.settings.speech_model,'response_format':'json'}
+        if language:data['language']=language
+        if language=='ur':data['prompt']='یہ اردو گفتگو ہے۔ اسے اردو رسم الخط میں لکھیں۔'
+        raw=self._request('/audio/transcriptions',data=data,files={'file':('evidence.wav',payload,'audio/wav')})
         text=raw.get('text')
         if not isinstance(text,str) or not text.strip() or len(text)>20000:
             raise ProviderError('invalid_transcription')
