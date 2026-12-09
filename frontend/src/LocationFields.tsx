@@ -145,6 +145,9 @@ export function LocationFields({allowDescription=true}:{allowDescription?:boolea
     {results?.length===0&&<p role="status">No matches found. Try a nearby landmark or drop a pin.</p>}
     {results?.map(place=><button type="button" className="button button-outline" key={place.formatted+place.lat+place.lon} onClick={()=>selectPlace(place)}>{place.formatted}</button>)}
    </>}
+   {searchSettings.data?.enabled===false&&allowDescription&&<button type="button" className="button button-outline" onClick={()=>{
+    locationRequest.current++;setLocating(false);setError('');setMode('description');
+   }}>Enter a street or landmark instead</button>}
    {placeLabel&&<><p>Suggested place: {placeLabel}</p><input type="hidden" name="location_description" value={placeLabel}/></>}
    <div className="form-actions">
     <button type="button" className="button button-outline" onClick={()=>setShowMap(value=>!value)}>{showMap?'Hide map':'Drop a pin'}</button>

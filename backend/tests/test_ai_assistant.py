@@ -250,3 +250,56 @@ def test_one_revision_can_pass_review_without_changing_grounding(client,ai,monke
     assert all('whether its checks address the material unknowns' in messages[0]['content'] for messages in reviews)
     assert result['assessment'] is None
     assert client.get('/api/incidents/'+incident['id']).json()['status']=='submitted'
+
+def test_repeated_draft_sentences_are_removed_and_included_clarification_is_not_appended(client,ai,monkeypatch):
+    monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:ProviderResult({
+        'title':'Standing water',
+        'description':'Water covered part of the street. No field action is requested. '
+                      'Pedestrians stepped into the road. no field action is requested.',
+        'follow_up_topics':['extent'],
+    },{}))
+    run=draft(client).json()
+    assert run['result']['description'].casefold().count('no field action is requested')==1
+    revised=client.post('/api/ai/report-drafts/'+run['id']+'/revise',
+        headers={'Idempotency-Key':str(uuid4())},json={
+            'version':run['version'],'title':run['result']['title'],'description':run['result']['description'],
+            'allow_external_processing':True,'answer':'Pedestrians stepped into the road!',
+        }).json()
+    assert revised['result']['description'].count('Pedestrians stepped into the road')==1
+
+
+def test_explicit_demo_report_stays_in_the_workspace(client,ai,monkeypatch):
+    _,_,incident=confirmed(client)
+    with client.app.state.sessions() as db:
+        db.get(Incident,incident['id']).title='[DEMO TEST] Standing water'
+        db.commit()
+        incident['version']=db.get(Incident,incident['id']).version
+    monkeypatch.setattr(ai,'chat',lambda *args,**kwargs:pytest.fail('A demo plan should use simulation steps'))
+    run=plan(client,incident)
+    result=run['result']
+    assert result['demo_only'] and result['approval_available']
+    assert 'workspace' in result['plan']['checklist'][0]
+    url='/api/ai/assistance/'+run['id']
+    approval=client.post(url+'/approve',json={'version':run['version'],'reason':'Simulation reviewed'})
+    assert approval.status_code==200,approval.text
+    order=client.post(url+'/work-order',json={'title':'Demo inspection','instructions':'Inspect the report'})
+    assert order.status_code==409
+
+
+def test_contradictory_reviewer_output_cannot_be_approved(client,ai,monkeypatch):
+    chat=ai.chat
+
+    def respond(messages,**kwargs):
+        if 'supported' in kwargs['schema']['properties']:
+            return ProviderResult({'supported':True,'concerns':['The plan invents a commitment.']},{})
+        return chat(messages,**kwargs)
+
+    monkeypatch.setattr(ai,'chat',respond)
+    _,_,incident=confirmed(client)
+    run=plan(client,incident)
+    assert run['result']['agent_review']['supported'] is False
+    assert run['result']['revision_attempts']==1
+    assert run['result']['approval_available'] is False
+    assert client.post('/api/ai/assistance/'+run['id']+'/approve',json={
+        'version':run['version'],'reason':'Attempted conflicting approval',
+    }).status_code==409
