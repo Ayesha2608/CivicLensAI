@@ -1,76 +1,111 @@
 # CivicLens AI
 
-Urban infrastructure operations: citizen reporting, staff inspections, assessment, and maintenance management. This is a local development prototype, not a municipal integration or a chatbot.
+CivicLens AI helps residents report infrastructure issues and gives staff an evidence-based starting point for inspection and maintenance. A resident can describe an issue, record a voice note, or attach a photo. CivicLens drafts the report, finds applicable guidance, and proposes next steps. Staff review the evidence and authorize any work.
 
-The local application now includes the animated landing and authentication, incident reporting and review, inspections, maintenance, nearby geography, knowledge management, AI/media human review, and administrative intelligence screens. See [Stage 2 verification](docs/stage-2-verification.md) and [Stage 3 readiness](docs/stage-3-readiness.md) for tested workflows and remaining deployment checks. There are no seeded application records. AI requires operator configuration and explicit processing consent; unavailable integrations return errors instead of fabricated output.
+[Live application](https://civic-lens-ai-chi.vercel.app/) · [API documentation](https://capable-art-production-32b4cfcc.up.railway.app/docs) · [OpenAPI schema](https://capable-art-production-32b4cfcc.up.railway.app/openapi.json) · [Backend status](https://capable-art-production-32b4cfcc.up.railway.app/api/health)
 
-The backend now requires authentication for incident operations. Register your own account, log in, and authorize requests in `/docs`. Staff privileges require an explicit local operator command. See `docs/authentication-and-evidence.md` for setup, permissions, supported media and retention. No default user or password exists.
+## What you can do
 
-B3 adds inspection batches, maintenance work orders, manual classification, proximity queries, duplicate review and real-record analytics. See `docs/operations-and-geography.md` for routes, concurrency rules and the explicit SQLite/PostGIS distinction.
+| Role | Workflow |
+| --- | --- |
+| Resident | Report a problem using text, voice, or a photo. Review the draft, confirm where it happened, submit evidence, and follow the report's status. |
+| Staff | Review reports and citations, investigate evidence gaps and possible duplicates, record inspections, and approve response plans or create work orders. |
+| Administrator | Invite staff, manage assignment profiles and guidance, review activity and trends, and generate reports from recorded incident, inspection, and work-order counts. |
 
-`docs/openapi.json` is a generated API schema snapshot; the running backend exposes interactive documentation at `/docs` and the current schema at `/openapi.json`.
+## How the AI works
 
-B4 adds real-provider adapter code, knowledge provenance, optional LangGraph/Chroma retrieval and persisted human review. Optional Chroma, LangGraph and CrewAI library checks pass; end-to-end live-provider workflows still require real source material. See `docs/ai-integration.md` before enabling AI; lexical retrieval is explicitly distinguished from semantic embeddings.
+1. **Draft the report.** With consent, CivicLens combines notes, speech transcription, and photo observations. The resident can confirm the location and correct facts before submitting.
+2. **Find and verify guidance.** When automatic guidance is enabled, the workflow searches official sources and falls back to curated PDFs and indexed guidance. It validates citations against source text and records the applicable area. When applicable guidance is insufficient, the plan focuses on inspection and information gathering.
+3. **Generate a plan and review evidence.** LangGraph coordinates assessment, action planning, and independent review. Staff can see missing evidence, conflicting or omitted details, and possible duplicates. Nearby matching combines location and text similarity.
+4. **Authorize work.** Staff decide whether to approve a plan and create a work order. They can choose an assignee or let CivicLens select an eligible specialist based on availability and workload.
 
-## Start with Docker
+CrewAI builds administrative reports from a saved activity snapshot. LangSmith supports administrator-triggered export of allowlisted operation metadata. The metadata-only export excludes report content, prompts, and responses.
 
-B5 adds snapshot-based administrative reports, optional CrewAI orchestration, explicit LangSmith metadata export, review-outcome metrics and stale-request recovery. See `docs/administrative-intelligence.md`. See [Stage 3 readiness](docs/stage-3-readiness.md) for deployment and observability configuration.
-
-Copy `.env.example` to `.env`, then run `docker compose up --build api` from this directory. Open API documentation at http://localhost:8001/docs. To start the full application, run `docker compose up --build -d api web` and open http://localhost:5173. Database initialization runs automatically on API startup. Core record operations need no AI credentials. Docker volumes preserve database and evidence files. Docker startup and isolated PostgreSQL/PostGIS acceptance were verified on 6 December 2026.
-
-## Start without Docker
-
-Python 3.11+ and Node 22+ with pnpm 11.25.0 are required (`npm install -g pnpm@11.25.0`).
-
-```sh
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
-pip install -r backend/requirements.txt
-cd backend
-python -m app.migrate
-uvicorn app.main:app --reload --port 8001
-```
-
-Frontend development:
-```sh
-cd frontend
-pnpm install --frozen-lockfile
-pnpm run dev
-```
-
-The API defaults to SQLite for local development; Docker uses PostgreSQL/PostGIS. Shell environment variables override defaults; local Python does not automatically load `.env`. The Vite development server proxies `/api` to port 8001. Run local Uvicorn with `--port 8001` to match it.
-
-## Verify
-
-```sh
-cd backend
-pytest -q
-cd ../frontend
-pnpm test
-pnpm run build
-```
-
-See [Architecture](docs/architecture.md) for system design and [Stage 2 verification](docs/stage-2-verification.md) for test results.
-
-## Try the AI reporting workflow
-
-Open http://localhost:5173 and choose **Report with AI**. Record a voice note, attach a photo, or enter a brief description. Grant processing consent, generate the draft, then correct the facts and confirm the location. Submission saves the report and requests an assessment and action plan. Staff can review citations and limitations, approve or reject the plan, and edit the proposed maintenance checklist before choosing an assignee.
+## Architecture
 
 ```mermaid
 flowchart LR
-    A[React voice, photo or text] --> B[FastAPI draft generation]
-    B --> C[Citizen confirms facts and location]
-    C --> D[LangGraph retrieves and verifies guidance]
-    E[Local MiniLM embeddings and Chroma] --> D
-    D --> F[Generated action plan and citizen update]
-    F --> G[Staff review and work order]
+    UI["React and TypeScript<br/>Vercel"] --> API["FastAPI<br/>Railway"]
+    API --> DB["PostgreSQL and PostGIS"]
+    API --> Media["Private evidence storage"]
+    API --> Models["Text, speech, and vision providers"]
+    API --> Graph["LangGraph and LangChain Core"]
+    Graph --> Guidance["Official web search and curated PDFs"]
+    Graph --> Index["Chroma and local MiniLM embeddings"]
+    Graph --> Models
+    API --> Crew["CrewAI administrative reports"]
+    Crew --> Models
+    API --> Trace["Opt-in LangSmith metadata export"]
 ```
 
-The current Pakistan library contains a short NDMA drainage excerpt. Other issues can produce an inspection-only plan when guidance is insufficient. The speech and vision adapters in the local configuration use Groq. Microphone access needs localhost or HTTPS. The source index uses local semantic embeddings by default. After switching retrieval modes, re-index active sources in **Knowledge library**. The first semantic index operation downloads the model into the persistent cache. API docs are at http://localhost:8001/docs. Public deployment and LangSmith configuration are separate handoff items.
+The web app uses React, TypeScript, Vite, Tailwind CSS, GSAP, and Leaflet. The API uses Python 3.11, FastAPI, Pydantic, SQLAlchemy, and Uvicorn. Docker Compose runs the web app, API, and PostGIS together for local development.
 
-### Specialist workflow
+## Run locally
 
-The intake stage combines speech transcription, photo interpretation and citizen notes. The draft can ask for missing evidence and revise after an answer. On submission, LangGraph retrieves and validates citations, the planning agent drafts an action checklist and citizen update, and an independent evidence reviewer checks for unsupported claims. CivicLens also compares the confirmed report locally against up to eight active reports within 250 metres from the past 30 days using sentence embeddings. Staff see possible matches for review. The system never merges records automatically or sends other citizens' reports to the generation provider during comparison.
+Install Docker with Compose v2, then run these commands from the repository root. On Windows PowerShell, use `Copy-Item .env.example .env` for the first command.
 
-In a two-minute demo, start with a voice clip or photo of an observed drainage issue, answer any clarification, confirm the location, then show the citation, plan review and maintenance draft on the saved incident. Staff remain responsible for dispatch. The current knowledge collection is narrow and semantic match thresholds need pilot validation.
+```sh
+cp .env.example .env
+docker compose up --build -d api web
+```
+
+- Open the web app at `http://localhost:5173` and the API docs at `http://localhost:8001/docs`.
+- Create a citizen account in the web app. To set up the first administrator, register that account, then run the command below with its actual username. Sign in through the team login afterward. Administrators can invite staff through the app.
+- AI starts disabled with the example configuration. For live use, set `AI_MODE=live`, `INSTALL_AI=true`, and your provider credentials and model names in `.env`. Set `INSTALL_ADMIN=true` for CrewAI administrative reporting and LangSmith export. Rebuild the API after changing build options. Keep credentials in the API environment. [AI configuration](docs/ai-integration.md) · [Administrative intelligence](docs/administrative-intelligence.md)
+
+```sh
+docker compose exec api python -m app.manage set-role YOUR_USERNAME admin --reason "Initial administrator"
+```
+
+For development without Docker, use Python 3.11+ and Node 22+ with pnpm 11.25.0. Start the API and frontend in separate terminals. The API defaults to SQLite in this mode.
+
+```sh
+python -m venv .venv
+# Activate the virtual environment before installing dependencies.
+python -m pip install -r backend/requirements.txt
+cd backend
+python -m app.migrate
+python -m uvicorn app.main:app --reload --port 8001
+```
+
+```sh
+cd frontend
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+## Tests and demo
+
+```sh
+# Backend (with backend dependencies installed)
+cd backend
+python -m pytest -q
+```
+
+```sh
+# Frontend (from the repository root)
+cd frontend
+pnpm test
+pnpm build
+```
+
+Use the separate Compose project for integration testing with PostgreSQL or live providers. Its database and evidence volumes are isolated. [Acceptance environment](docs/acceptance-environment.md)
+
+For a two-minute walkthrough, show a voice-and-photo report, confirm its location, then open the saved incident as staff to show its cited plan and evidence review. Finish with a work-order draft or an administrative report from recorded activity.
+
+## Deployment and operations
+
+- **Web:** Deploy `frontend/` to Vercel. Set `VITE_API_BASE_URL` to the public API base URL ending in `/api`.
+- **API:** Deploy `backend/` to Railway using its Dockerfile. Configure PostgreSQL with PostGIS, set the allowed frontend origin, and mount persistent storage under `/data` for evidence and local caches.
+- **Guidance:** Enable `CIVICLENS_AUTOMATIC_GUIDANCE` on the API to use official web search and the curated PDF fallback. Source coverage varies by issue and location. [Guidance setup](docs/automatic-guidance.md)
+- **Access and privacy:** The API enforces roles and protects attachments. External AI processing requires consent. [Authentication and evidence](docs/authentication-and-evidence.md)
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `backend/app/` | API, data models, operations, AI workflows, and administration |
+| `backend/tests/` | Backend tests, including optional PostGIS and AI runtime checks |
+| `frontend/` | Web app, frontend tests, and web container |
+| `docs/` | Configuration, verification, and operational guides |
+| `compose.yaml`, `compose.acceptance.yaml` | Local development and isolated acceptance environments |

@@ -1,29 +1,28 @@
-# Design and scope
+# System architecture
 
-Based on the supplied proposal and the Evaluate Project Strength conversation, read on 2026-12-04.
+CivicLens is a modular FastAPI application with a React frontend. The [root README](../README.md) shows the production services and the main data flow.
 
-A modular monolith is the first milestone: React calls FastAPI, which stores incidents, evidence and lifecycle events in SQLAlchemy-backed PostgreSQL. This keeps workflow updates transactional. Separate microservices would add deployment overhead before module boundaries have been validated. A chatbot-first implementation does not satisfy the product requirements.
+## Incidents, inspections, and work
 
-## Vertical slice
+Residents and staff have separate entry points for citizen reports and field inspections. The API enforces role and record access on each request. PostgreSQL stores incidents, evidence metadata, review decisions, work orders, and lifecycle events. PostGIS supports nearby report searches and map views. Staff can confirm or dismiss a duplicate relationship. Each original report retains its own record and evidence.
 
-Citizen reporting and infrastructure inspection are separate entry points. Both create incidents awaiting review. Uploads attach actual image/audio bytes to an incident; a manual description is required until real media processing is integrated. No mock assessment is available. Unconfigured AI endpoints return HTTP 503. A human advances reviewed incidents through triaged, assigned, in_progress and resolved. Rejection and reopening are explicit transitions. Every change records a reason, timestamp, and previous/new assignee. Optimistic version checks reject stale updates.
+Work orders can be created after staff authorization. When automatic assignment is selected, CivicLens considers available staff qualified for the category and their open workload. Orders with no eligible assignee remain unassigned.
 
-The backend supplies database counts, a filtered register, incident details and evidence metadata. No synthetic incidents are seeded. Frontend work is frozen until backend completion; existing UI text is outdated.
+## AI services
 
-B3 adds standalone/linked inspection observations, atomic batches, maintenance work orders with account-based assignment and event history, auditable manual classification, proximity-only duplicate suggestions/reviews, and UTC-window aggregates. Incident closure is blocked while work remains open. See `operations-and-geography.md`; these are database-backed operational services, not AI simulations.
+- **Intake:** Text, transcribed speech, and photo observations feed an editable report draft. The confirmed location takes precedence in drafting.
+- **Retrieval and planning:** LangGraph coordinates assessment, planning, and independent review. Official source discovery and curated PDF fallback can feed the Chroma index, which supports local MiniLM embeddings. The workflow verifies citations and can produce an inspection-focused plan when applicable sources are insufficient.
+- **Evidence review:** Staff can review missing, conflicting, or omitted details and nearby duplicate suggestions alongside the original evidence.
+- **Administrative reporting:** CrewAI receives aggregate activity snapshots. Staff review generated reports before using them.
+- **Observability:** Administrators can export allowlisted operation metadata to LangSmith. The export does not include raw inputs or outputs.
 
-## Persistence and spatial data
+## Operational boundaries
 
-The initial numbered migration creates relational tables and, on PostgreSQL, a generated PostGIS geography point with a GiST index. Latitude/longitude remain portable for SQLite tests. `/api/incidents/geojson` supplies map-ready data. A full Leaflet map, spatial duplicate matching and hotspot computation remain future work. Migrations are explicit and versioned; do not change the first migration after deployment.
+External AI processing requires consent. Source coverage and provider availability affect generated results. Staff remain responsible for authorizing work. Evidence files require authenticated access and need persistent storage when deployed.
 
-## AI interfaces
-
-`app/ai/contracts.py` defines integration boundaries; B4 adds concrete provider clients, provenance models, workflow nodes and review APIs under `app/ai/`. The former mock implementation is removed. AI stays disabled by default; live operation requires configured credentials/models, actual knowledge and optional runtime libraries. Groq/Hugging Face HTTP adapter code is present, but live calls, free-tier availability and LangGraph/Chroma execution are not yet verified. Retrieval initially uses explicitly labelled lexical hashing, not semantic embeddings. See `ai-integration.md` for exact boundaries.
-
-The implemented optional LangGraph flow validates, retrieves, evaluates evidence, optionally refines (maximum two retrieval attempts), drafts and requires human review. Runtime acceptance remains pending. Missing evidence produces uncertainty, not invented citations. Chroma documents retain source identifiers, jurisdiction, revision and chunk offsets; the current lexical hashing representation is explicit. B5 CrewAI adapter code consumes aggregate database snapshots independently of report ingestion. LangSmith exports contain only allowlisted provider metadata and require explicit administrator opt-in; automatic raw-content tracing stays disabled.
-
-## Prototype limits and next milestones
-
-Local-only prototype: B2 implements real registration/login, expiring and revocable hashed sessions, citizen ownership restrictions, staff-only operations, bounded authentication attempts, decoded image/PCM WAV validation, private authenticated downloads, deduplication and explicit administrator retention cleanup. There is no default account or invented retention policy. See `authentication-and-evidence.md` for configuration and limitations. Malware scanning, account recovery, production object storage, background queues and municipal dispatch remain unimplemented. Bind local ports only. Role-aware frontend workflows are implemented; authorization is enforced by the backend. See [Stage 2 verification](stage-2-verification.md) and [Stage 3 readiness](stage-3-readiness.md) for scope and verification.
-
-Next: final backend setup and actual runtime/provider/PostgreSQL acceptance using `final-backend-setup.md`, followed by frontend milestones. Semantic embeddings/duplicate suggestions, jurisdiction-specific source curation, model-quality evaluation, production object storage and media scanning remain outstanding. CrewAI reports and explicit LangSmith metadata exports have implementation and local contract tests; neither is live-verified. Proposed accuracy targets are not achieved metrics.
+- [Authentication and evidence](authentication-and-evidence.md)
+- [AI integration](ai-integration.md)
+- [Automatic guidance](automatic-guidance.md)
+- [Administrative intelligence](administrative-intelligence.md)
+- [Operations and geography](operations-and-geography.md)
+- [Isolated acceptance environment](acceptance-environment.md)

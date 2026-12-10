@@ -5,7 +5,7 @@ export function encodeWav(samples:Float32Array,rate=16000):ArrayBuffer{
  for(let i=0;i<samples.length;i++){const value=Math.max(-1,Math.min(1,samples[i]));view.setInt16(44+i*2,value<0?value*32768:value*32767,true);}return buffer;
 }
 export async function prepareAudio(blob:Blob):Promise<File>{
- if(blob.size>10*1024*1024)throw new Error('Choose audio under 10 MiB.');
+ if(blob.size>10*1024*1024)throw new Error('Choose audio under 10 MB.');
  const context=new AudioContext();try{const decoded=await context.decodeAudioData(await blob.arrayBuffer());if(!decoded.duration||decoded.duration>300)throw new Error('Use audio up to five minutes.');
  const offline=new OfflineAudioContext(1,Math.ceil(decoded.duration*16000),16000),source=offline.createBufferSource();source.buffer=decoded;source.connect(offline.destination);source.start();const rendered=await offline.startRendering();return new File([encodeWav(rendered.getChannelData(0))],'voice-report.wav',{type:'audio/wav'});
  }finally{await context.close();}

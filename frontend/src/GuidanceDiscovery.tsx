@@ -40,7 +40,7 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
   try{
    await api('/knowledge/discovery/'+candidate.id+'/approve',json('POST',{confirm_source:true,jurisdiction}));
    setCandidates(current=>current?.filter(item=>item.id!==candidate.id)??null);
-   setNotice(candidate.title+' is indexed in the library.');
+   setNotice(candidate.title+' is ready to use in the guidance library.');
   }catch(cause){setError((cause as Error).message);}
   finally{setBusy('');onLibraryChanged();}
  }
@@ -67,7 +67,7 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
   {error&&<p className="error" role="alert">{error}</p>}
   {notice&&<p role="status">{notice}</p>}
   {scope&&<p role="status">
-   Search area: {scope.searched_area}. {scope.search_error&&('Live search failed ('+label(scope.search_error)+'). ')}
+   Search area: {scope.searched_area}. {scope.search_error&&'Live search is temporarily unavailable. '}
    {scope.used_fallback&&'CivicLens checked known agency pages for this area and topic. '}
    Check the source for the exact area or service it covers.
   </p>}
@@ -82,7 +82,7 @@ export function GuidanceDiscovery({onLibraryChanged}:{onLibraryChanged:()=>void}
     <fieldset disabled={!!busy}>
      <Field name="source_jurisdiction" title="Area covered by this source" defaultValue={scope?.searched_area||'Pakistan'} minLength={2} maxLength={120}/>
      <label className="op-check"><input type="checkbox" required/>I checked that this source is official and the extracted text is relevant.</label>
-     <button className="button button-ink">{busy===candidate.id?'Indexing…':'Approve and index'}</button>
+     <button className="button button-ink">{busy===candidate.id?'Saving…':'Approve and add to library'}</button>
     </fieldset>
    </form>
   </article>)}

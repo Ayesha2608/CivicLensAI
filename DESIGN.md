@@ -1,4 +1,0 @@
-# CivicLens — city after dark
-Midnight ink, warm ivory, lime signals and desaturated mint. Self-hosted Space Grotesk display and Manrope body. Bold editorial landing; quiet operational workspace. Architectural street geometry, blocks, signal path and lens reticle are decorative artwork, never geographic data.
-Landing (Persuade): split headline, layered city, ivory manifesto, pinned horizontal workflow, oversized invitation. GSAP coordinated parallax, word reveals and transforms. Native scrolling. Mobile vertical narrative. Reduced motion and explicit pause remove animation and pins.
-Auth and workspace (Operate): focused forms, dark sidebar, ivory canvas, real summaries, register and empty states. Visible labels/focus, keyboard controls, cancel stale requests, meaningful errors. Tokens in session storage only. No mock app data. Existing frontend was a frozen draft and is replaced.
