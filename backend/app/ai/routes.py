@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
 import json
+import os
+import logging
 from uuid import UUID
 from fastapi import APIRouter,Depends,Header,HTTPException,Query,Request,Response
 from pydantic import ValidationError
@@ -33,8 +35,11 @@ def index_for(request):
 
 def run_graph(request,db,observation,jurisdiction,category=None):
     index=index_for(request)
-    provider=ProviderClient(live(request),observer=recorder(request.app.state.sessions))
-    graph=build_graph(lambda query,scope:index.retrieve(db,query,scope,category=category),provider)
+    settings=live(request)
+    planning=settings.for_planning()
+    observer=recorder(request.app.state.sessions)
+    provider=ProviderClient(planning,observer=observer)
+    search_provider=provider if planning is settings else ProviderClient(settings,observer=observer)
     area=jurisdiction.strip()
     scope='Pakistan' if area.casefold()=='pakistan' else area
     if scope!='Pakistan':
@@ -43,11 +48,92 @@ def run_graph(request,db,observation,jurisdiction,category=None):
             func.lower(KnowledgeDocument.jurisdiction)==area.lower(),
         ).order_by((KnowledgeDocument.jurisdiction!=area),KnowledgeDocument.jurisdiction).limit(1))
         scope=indexed_scope or scope
-    result=execute_graph(graph,observation,scope,requested_jurisdiction=area)
-    if not result.get('draft') and scope!='Pakistan':
-        fallback=execute_graph(graph,observation,'Pakistan',requested_jurisdiction=area)
-        fallback['usage']=result.get('usage',[])+fallback.get('usage',[])
+    automatic=os.getenv('CIVICLENS_AUTOMATIC_GUIDANCE','false').lower()=='true'
+    retrieval_failed=False
+    citation_rejected=False
+
+    def retrieve(query, target, **filters):
+        nonlocal retrieval_failed
+        try:
+            return index.retrieve(db,query,target,category=category,**filters)
+        except HTTPException:
+            raise
+        except Exception as error:
+            if not automatic:
+                raise
+            retrieval_failed=True
+            logging.getLogger(__name__).warning('Automatic guidance retrieval unavailable (%s)',type(error).__name__)
+            return []
+
+    def execute_candidate(graph,target):
+        nonlocal citation_rejected
+        try:
+            return execute_graph(graph,observation,target,requested_jurisdiction=area)
+        except DraftError as error:
+            if error.code!='invalid_assessment_citation':
+                raise
+            citation_rejected=True
+            logging.getLogger(__name__).warning('Assessment omitted a citation that failed source verification')
+            return {'jurisdiction':target,'usage':[]}
+
+    def scoped_run(graph, target):
+        result=execute_candidate(graph,target)
+        if not result.get('draft') and target!='Pakistan':
+            fallback=execute_candidate(graph,'Pakistan')
+            fallback['usage']=result.get('usage',[])+fallback.get('usage',[])
+            return fallback
+        return result
+
+    result=None
+    if automatic:
+        from .automatic_guidance import assessment_topics,index_documents,live_documents,pdf_documents
+        topics=assessment_topics(observation,category)
+        live_ids=index_documents(db,index,live_documents(search_provider,area,topics))
+        if live_ids:
+            graph=build_graph(lambda query,scope:retrieve(query,scope,source_ids=live_ids),provider)
+            result=scoped_run(graph,'Pakistan')
+        if not result or not result.get('draft'):
+            pdf_ids=index_documents(db,index,pdf_documents(area,topics))
+            if pdf_ids:
+                graph=build_graph(lambda query,scope:retrieve(query,scope,source_ids=pdf_ids),provider)
+                pdf_result=scoped_run(graph,scope)
+                pdf_result['usage']=(result or {}).get('usage',[])+pdf_result.get('usage',[])
+                result=pdf_result
+    if not result or not result.get('draft'):
+        graph=build_graph(lambda query,scope:retrieve(query,scope),provider)
+        fallback=scoped_run(graph,scope)
+        fallback['usage']=(result or {}).get('usage',[])+fallback.get('usage',[])
         result=fallback
+    if not result.get('draft') and automatic:
+        reference_ids=index_documents(db,index,pdf_documents(area,topics,reference_only=True))
+        indexed_pdfs=select(KnowledgeDocument.id).where(
+            KnowledgeDocument.active.is_(True),KnowledgeDocument.index_status=='indexed',
+            KnowledgeDocument.page.is_not(None),
+            func.lower(KnowledgeDocument.jurisdiction).not_in({scope.lower(),'pakistan'}),
+            KnowledgeDocument.category.in_(topics),
+        ).order_by(KnowledgeDocument.created_at.desc()).limit(40)
+        reference_ids.update(db.scalars(indexed_pdfs).all())
+        if reference_ids:
+            scopes=db.scalars(select(KnowledgeDocument.jurisdiction).where(
+                KnowledgeDocument.id.in_(reference_ids)).distinct().order_by(KnowledgeDocument.jurisdiction)).all()
+            def reference_lookup(query,_):
+                return [
+                    dict(chunk, reference_only=True)
+                    for source_scope in scopes
+                    for chunk in retrieve(query,source_scope,limit=3,source_ids=reference_ids)
+                ][:5]
+            references=build_graph(reference_lookup,provider)
+            reference_result=execute_candidate(references,scope)
+            if reference_result.get('draft'):
+                reference_result['usage']=result.get('usage',[])+reference_result.get('usage',[])
+                result=reference_result
+    if citation_rejected and not result.get('draft'):
+        result.setdefault('evaluation',{})['reason']=(
+            'The generated citations did not match the retrieved source text. '
+            'No cited assessment was saved. Staff can review an inspection-only plan.'
+        )
+    elif retrieval_failed and not result.get('draft'):
+        result.setdefault('evaluation',{})['reason']='Guidance retrieval was unavailable. Staff can review an inspection-only plan.'
     if result.get('draft'):
         result['draft']['guidance_jurisdiction']=result['jurisdiction']
         result['draft']['guidance_fallback']=result['jurisdiction']!=scope
@@ -63,6 +149,10 @@ def capabilities(request: Request,user: User=Depends(staff)):
 
 @router.post('/knowledge/documents',response_model=KnowledgeOut,status_code=201)
 def ingest(data: KnowledgeCreate,db: Session=Depends(session),user: User=Depends(admin)):
+    return store_knowledge(data,db,user)
+
+
+def store_knowledge(data,db,user,*,automated=False):
     digest=hashlib.sha256(data.text.encode()).hexdigest()
     query=select(KnowledgeDocument).where(KnowledgeDocument.source_url==str(data.source_url),KnowledgeDocument.revision==data.revision,KnowledgeDocument.jurisdiction==data.jurisdiction)
     def existing_result(existing):
@@ -76,7 +166,7 @@ def ingest(data: KnowledgeCreate,db: Session=Depends(session),user: User=Depends
         db.add(document);db.flush()
         for position,chunk in enumerate(split_text(document.text)):
             db.add(KnowledgeChunk(id=document.id+':'+str(position),document_id=document.id,**chunk))
-        db.add(AuditRecord(actor=user.id,action='knowledge_ingested',target_id=document.id,details={'revision':document.revision}))
+        db.add(AuditRecord(actor=user.id,action='knowledge_imported_automatically' if automated else 'knowledge_ingested',target_id=document.id,details={'revision':document.revision}))
         db.commit()
     except IntegrityError:
         db.rollback();existing=db.scalar(query)
@@ -139,7 +229,7 @@ def verify_sources(db,result):
 
 @router.post('/incidents/{incident_id}/assess',response_model=RunOut,status_code=201)
 def assess(incident_id: str,request: Request,response: Response,data: AssessRequest | None=None,idempotency_key: UUID | None=Header(None),db: Session=Depends(session),user: User=Depends(staff)):
-    settings=live(request)
+    settings=live(request).for_planning()
     if data is None or idempotency_key is None:raise HTTPException(422,'Jurisdiction, version, external-processing consent and Idempotency-Key are required')
     request_hash=hashlib.sha256(json.dumps({'incident_id':incident_id,'request':data.model_dump(mode='json')},sort_keys=True).encode()).hexdigest()
     query=select(AssessmentRun).where(AssessmentRun.created_by==user.id,AssessmentRun.request_key==str(idempotency_key))

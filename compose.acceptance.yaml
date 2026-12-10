@@ -1,0 +1,17 @@
+# Use with the distinct project and env file described in docs/acceptance-environment.md.
+services:
+  api:
+    environment:
+      DATABASE_URL: ""
+      AI_PLAN_GROQ_MODEL: ${AI_PLAN_GROQ_MODEL:-}
+      AI_PLAN_GEMINI_MODEL: ${AI_PLAN_GEMINI_MODEL:-}
+      AI_VISION_PROVIDER: ${AI_VISION_PROVIDER:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CIVICLENS_REQUIRE_POSTGRES: "true"
+      CIVICLENS_ALLOWED_ORIGINS: "http://localhost:${ACCEPTANCE_WEB_PORT:-5182}"
+    ports: !override ["127.0.0.1:${ACCEPTANCE_API_PORT:-8012}:8000"]
+  web:
+    build:
+      args:
+        VITE_API_BASE_URL: /api
+    ports: !override ["127.0.0.1:${ACCEPTANCE_WEB_PORT:-5182}:80"]

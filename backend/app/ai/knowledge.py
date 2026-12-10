@@ -62,14 +62,18 @@ class ChromaKnowledge:
         self.collection.upsert(ids=[chunk.id for chunk in chunks],embeddings=self.embeddings([chunk.text for chunk in chunks]),
                                metadatas=[{'document_id':document.id,'jurisdiction':document.jurisdiction} for chunk in chunks])
 
-    def retrieve(self,db,query,jurisdiction,limit=5,category=None):
+    def retrieve(self,db,query,jurisdiction,limit=5,category=None,source_ids=None):
         if not self.collection.count() or not any(lexical_embedding(query)):return []
-        result=self.collection.query(query_embeddings=self.embeddings([query]),n_results=min(30,self.collection.count()),where={'jurisdiction':jurisdiction},include=['distances'])
+        where={'jurisdiction':jurisdiction}
+        if source_ids is not None:
+            if not source_ids:return []
+            where={'$and':[where,{'document_id':{'$in':sorted(source_ids)}}]}
+        result=self.collection.query(query_embeddings=self.embeddings([query]),n_results=min(30,self.collection.count()),where=where,include=['distances'])
         ids=result.get('ids',[[]])[0]
         rows=db.execute(select(KnowledgeChunk,KnowledgeDocument).join(KnowledgeDocument,KnowledgeChunk.document_id==KnowledgeDocument.id).where(
             KnowledgeChunk.id.in_(ids),KnowledgeDocument.active.is_(True),KnowledgeDocument.index_status=='indexed',KnowledgeDocument.jurisdiction==jurisdiction)).all()
         by_id={chunk.id:{'id':chunk.id,'text':chunk.text,'start':chunk.start,'end':chunk.end,'source_id':document.id,
-                         'title':document.title,'source_url':document.source_url,'revision':document.revision,'content_hash':document.content_hash,'publisher':document.publisher,'page':document.page,'category':document.category} for chunk,document in rows}
+                         'title':document.title,'source_url':document.source_url,'revision':document.revision,'content_hash':document.content_hash,'publisher':document.publisher,'page':document.page,'category':document.category,'jurisdiction':document.jurisdiction} for chunk,document in rows}
         matches=[by_id[key] for key in ids if key in by_id]
         if category and category!='unclassified':
             # Preserve untagged legacy sources. Exclude explicitly unrelated guidance.

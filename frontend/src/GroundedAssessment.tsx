@@ -10,8 +10,8 @@ export function GroundedAssessment({assessment}:{assessment:Assessment}){
  const context=assessment.guidance_scope==='context';
  return <div className="grounded-assessment">
   <div className="assessment-meta">
-   {context?<span>Contextual guidance</span>:<span>{label(assessment.category)}</span>}
-   {assessment.guidance_jurisdiction&&<span>{assessment.guidance_fallback?'Fallback guidance library: ':'Guidance library: '}{assessment.guidance_jurisdiction}</span>}
+   {assessment.reference_only?<span>General reference from another area</span>:context?<span>Contextual guidance</span>:<span>{label(assessment.category)}</span>}
+   {!assessment.reference_only&&assessment.guidance_jurisdiction&&<span>{assessment.guidance_fallback?'Fallback guidance library: ':'Guidance library: '}{assessment.guidance_jurisdiction}</span>}
    <span>Preliminary priority: {label(assessment.priority)}</span>
   </div>
   <p>{assessment.explanation}</p>
@@ -21,7 +21,7 @@ export function GroundedAssessment({assessment}:{assessment:Assessment}){
     {citation.source_url&&/^https?:\/\//i.test(citation.source_url)
      ? <a href={citation.source_url} target="_blank" rel="noreferrer">{citation.title||'View source'} ↗</a>
      : <strong>{citation.title||'Retrieved source'}</strong>}
-    {(citation.publisher||citation.page)&&<p>{[citation.publisher,citation.page&&'PDF page '+citation.page].filter(Boolean).join(' · ')}</p>}
+    {(citation.publisher||citation.page||citation.jurisdiction)&&<p>{[citation.publisher,citation.jurisdiction,citation.page&&'PDF page '+citation.page].filter(Boolean).join(' · ')}</p>}
     <blockquote>{citation.quote}</blockquote>
    </li>)}
   </ul>}

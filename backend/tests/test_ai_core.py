@@ -68,10 +68,10 @@ def test_groq_chat_surfaces_long_cooldown_without_waiting(monkeypatch):
     assert error.value.code=='rate_limited' and error.value.retry_after==60
 
 
-def test_groq_receives_explicit_urdu_language_and_script_prompt():
+def test_groq_receives_explicit_urdu_language_without_leaking_prompt():
     def handle(request):
         assert b'name="language"\r\n\r\nur\r\n' in request.content
-        assert 'اردو رسم الخط'.encode() in request.content
+        assert b'name="prompt"' not in request.content
         return httpx.Response(200,json={'text':'سڑک پر پانی کھڑا تھا'})
     with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
         result=ProviderClient(settings(speech_model='whisper-large-v3'),transport).transcribe(b'fixture',language='ur')
@@ -241,3 +241,31 @@ def test_assessment_falls_back_to_pakistan_only_without_a_local_draft(monkeypatc
     result=routes.run_graph(request,db,'Standing water','Karachi')
     assert result['draft']['guidance_jurisdiction']=='Karachi'
     assert result['draft']['guidance_fallback'] is False
+
+def test_gemini_planning_uses_its_own_model_and_leaves_intake_on_groq():
+    requests=[]
+    config=AISettings(mode='live',api_key='fixture-groq',chat_model='openai/gpt-oss-20b',
+                      vision_api_key='fixture-gemini',plan_gemini_model='gemini-3.8-flash')
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200,json={'candidates':[{'content':{'parts':[{'text':'{"status":"ok"}'}]}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        result=ProviderClient(config.for_planning(),transport).chat([
+            {'role':'system','content':'Return JSON.'},{'role':'user','content':'Isolated fixture.'}
+        ])
+    assert result.content=={'status':'ok'}
+    assert config.provider=='groq' and config.chat_model=='openai/gpt-oss-20b'
+    request=requests[0]
+    assert request.url.path=='/v1beta/models/gemini-3.8-flash:generateContent'
+    assert request.headers['x-goog-api-key']=='fixture-gemini'
+    assert 'authorization' not in request.headers
+    assert b'responseMimeType' in request.content
+
+def test_groq_planning_override_does_not_change_intake_model():
+    config=AISettings(mode='live',api_key='fixture',chat_model='openai/gpt-oss-20b',
+                      plan_groq_model='openai/gpt-oss-120b')
+    assert config.for_planning().provider=='groq'
+    assert config.for_planning().chat_model=='openai/gpt-oss-120b'
+    assert config.chat_model=='openai/gpt-oss-20b'

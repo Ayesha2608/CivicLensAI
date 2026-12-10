@@ -10,7 +10,7 @@ from .models import AITrace
 
 def trace_payload(values):
     safe={}
-    for key,allowed in {'operation':{'chat','transcription','retrieve','evaluate','refine','draft','assessment_graph'},'status':{'success','failed'},'provider':{'groq','huggingface'}}.items():
+    for key,allowed in {'operation':{'chat','transcription','retrieve','evaluate','refine','draft','assessment_graph'},'status':{'success','failed'},'provider':{'groq','huggingface','gemini'}}.items():
         if values.get(key) in allowed:safe[key]=values[key]
     for key in ('duration_ms','prompt_tokens','completion_tokens','total_tokens'):
         value=values.get(key)

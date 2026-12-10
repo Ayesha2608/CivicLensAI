@@ -35,6 +35,8 @@ services:
       AI_SPEECH_MODEL: ${AI_SPEECH_MODEL:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       HF_TOKEN: ${HF_TOKEN:-}
+      CIVICLENS_AUTOMATIC_GUIDANCE: ${CIVICLENS_AUTOMATIC_GUIDANCE:-false}
+      GUIDANCE_PDF_DIR: /data/guidance-pdfs
       CHROMA_PATH: /data/chroma
       KNOWLEDGE_RETRIEVAL: ${KNOWLEDGE_RETRIEVAL:-semantic}
       CHROMA_EMBEDDING_CACHE: /data/embedding-models

@@ -1,6 +1,6 @@
 export type Status='submitted'|'triaged'|'approved'|'assigned'|'in_progress'|'resolved'|'rejected';
 export type User={id:string;username:string;role:'citizen'|'staff'|'admin';created_at:string};
-export type Assessment={category:string;priority:string;explanation:string;guidance_scope?:'context'|'technical';guidance_jurisdiction?:string;guidance_fallback?:boolean;supports_repairs?:boolean;citations?:{title?:string;source_url?:string;publisher?:string|null;page?:number|null;quote:string}[]};
+export type Assessment={category:string;priority:string;explanation:string;guidance_scope?:'context'|'technical';guidance_jurisdiction?:string;guidance_fallback?:boolean;reference_only?:boolean;supports_repairs?:boolean;citations?:{title?:string;source_url?:string;publisher?:string|null;page?:number|null;jurisdiction?:string|null;quote:string}[]};
 export type Incident={id:string;title:string;description:string;source:'citizen'|'inspection';latitude:number|null;longitude:number|null;location_description?:string|null;location_confidence?:string;work_ready_to_close?:boolean;status:Status;category:string;assignee:string|null;version:number;created_at:string;assessment:null|Assessment;events:{id:string;status:Status;reason:string;created_at:string}[];evidence:{id:string;filename:string;media_type:string;size:number;processing_status:string}[]};
 export type Dashboard={total:number;open:number;awaiting_review:number;resolved:number;by_status:Record<string,number>;by_source:Record<string,number>};
 export type Page={items:Incident[];total:number;offset:number;limit:number};
