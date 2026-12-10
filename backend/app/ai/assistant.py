@@ -546,7 +546,10 @@ def assist(incident_id:str,data:AssistRequest,request:Request,response:Response,
         else:
             orchestrate_plan(client,request,db,run,incident,checkpoint,data.jurisdiction)
     except Exception as error:
-        logging.getLogger(__name__).warning('AI assistance stage %s failed (%s)', run.result.get('stage','setup'), type(error).__name__)
+        logging.getLogger(__name__).warning(
+            'AI assistance stage %s failed (%s)',
+            run.result.get('stage','setup'),getattr(error,'code',type(error).__name__),
+        )
         return visible_run(fail(db,run,error),user,incident)
     return visible_run(run,user,incident)
 

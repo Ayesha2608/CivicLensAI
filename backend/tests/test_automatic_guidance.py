@@ -52,7 +52,7 @@ def test_city_reference_never_supports_local_priority_or_repairs():
         'revision':'fixture', 'start':0, 'end':len(passage),
         'jurisdiction':'Islamabad', 'page':4, 'reference_only':True,
     }
-    def draft(messages):
+    def draft(messages,*,schema):
         return ProviderResult({
             'category':'roads','priority':'high',
             'explanation':'Document visible pavement cracking during a qualified inspection.',

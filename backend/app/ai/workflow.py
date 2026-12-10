@@ -72,14 +72,21 @@ class AssessmentNodes:
     def __init__(self,retrieve,invoke):
         self.retrieve=retrieve;self.invoke=invoke
 
-    def validated_response(self,messages,validate):
-        result=self.invoke(messages)
+    def validated_response(self,messages,validate,output_model):
+        schema=output_model.model_json_schema()
+        # Groq strict output requires explicit values even for fields that the
+        # local validator can default for other providers.
+        properties=schema['properties']
+        schema['required']=list(properties)
+        for field in properties.values():
+            field.pop('default',None)
+        result=self.invoke(messages,schema=schema)
         try:
             return validate(result.content),[result.usage]
         except DraftError as error:
             # Give the model only the validation rule, never echo its rejected output.
             repaired_messages=[messages[0]|{'content':messages[0]['content']+' Correction: '+str(error)},*messages[1:]]
-            repaired=self.invoke(repaired_messages)
+            repaired=self.invoke(repaired_messages,schema=schema)
             return validate(repaired.content),[result.usage,repaired.usage]
 
     def retrieve_node(self,state):
@@ -111,7 +118,7 @@ class AssessmentNodes:
             )},
             {'role':'user','content':json.dumps({'observation':state['observation'],'requested_area':state.get('requested_jurisdiction',state.get('jurisdiction')),
                 'sources':state['chunks']},ensure_ascii=False)},
-        ],validate_evaluation)
+        ],validate_evaluation,Evaluation)
         return {'evaluation':evaluation,'usage':state.get('usage',[])+usage}
 
     def route(self,state):
@@ -145,7 +152,7 @@ class AssessmentNodes:
             )},
             {'role':'user','content':json.dumps({'observation':state['observation'],'sources':state['chunks'],
                 'scope':scope,'supports_priority':supports_priority,'supports_repairs':supports_repairs},ensure_ascii=False)},
-        ],lambda raw:validate_draft(raw,state['chunks']))
+        ],lambda raw:validate_draft(raw,state['chunks']),Draft)
         if not supports_priority:
             draft['priority']='unassessed'
         if scope=='context' and not reference_only:
@@ -167,10 +174,10 @@ def build_graph(retrieve,provider):
         from langsmith import tracing_context
     except ImportError:
         raise DependencyUnavailable('Install requirements-ai.txt to enable LangChain/LangGraph assessment') from None
-    chain=RunnableLambda(lambda messages:provider.chat(messages,max_tokens=1400))
-    def invoke(messages):
+    chain=RunnableLambda(lambda payload:provider.chat(payload[0],schema=payload[1],max_tokens=1400))
+    def invoke(messages,*,schema):
         # Provider metadata is recorded separately; never export raw citizen text automatically.
-        with tracing_context(enabled=False):return chain.invoke(messages)
+        with tracing_context(enabled=False):return chain.invoke((messages,schema))
     nodes=AssessmentNodes(retrieve,invoke)
     graph=StateGraph(State)
     graph.add_node('retrieve',safe_stage('retrieve',nodes.retrieve_node));graph.add_node('evaluate',safe_stage('evaluate',nodes.evaluate_node))

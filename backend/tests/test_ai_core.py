@@ -130,12 +130,12 @@ def test_groq_speech_and_vision_transport_contracts():
 def test_retrieval_refinement_is_bounded_and_empty_evidence_never_calls_model():
     from app.ai.workflow import AssessmentNodes
     from app.ai.providers import ProviderResult
-    def forbidden(_):raise AssertionError('No model call without passages')
+    def forbidden(*_,**kwargs):raise AssertionError('No model call without passages')
     empty=AssessmentNodes(lambda *_:[],forbidden)
     state={'query':'Test query','jurisdiction':'test','attempts':0,'observation':'Test observation'}
     state.update(empty.retrieve_node(state));state.update(empty.evaluate_node(state))
     assert empty.route(state)=='finish'
-    nodes=AssessmentNodes(lambda *_:[{'id':'test','text':'Test passage'}],lambda _:ProviderResult({'sufficient':False,'refined_query':'refined words','reason':'Needs more evidence'},{}))
+    nodes=AssessmentNodes(lambda *_:[{'id':'test','text':'Test passage'}],lambda _,**kwargs:ProviderResult({'sufficient':False,'refined_query':'refined words','reason':'Needs more evidence'},{}))
     state.update(nodes.retrieve_node(state));state.update(nodes.evaluate_node(state))
     assert state['attempts']==2 and nodes.route(state)=='finish'
 
@@ -144,7 +144,10 @@ def test_grounding_repairs_invalid_evaluation_once():
     from app.ai.workflow import AssessmentNodes
     from app.ai.providers import ProviderResult
     calls=[]
-    def invoke(messages):
+    def invoke(messages,*,schema):
+        assert set(schema['required'])==set(schema['properties'])
+        assert schema['additionalProperties'] is False
+        assert 'default' not in schema['properties']['scope']
         calls.append(messages)
         return ProviderResult({'sufficient':'yes'} if len(calls)==1 else {
             'sufficient':False,'refined_query':'','reason':'No applicable guidance'
@@ -165,11 +168,13 @@ def test_context_only_guidance_is_cited_without_a_technical_conclusion():
            'end':len(passage),'page':3,'publisher':'Fixture publisher'}
 
     class Provider:
-        def chat(self,messages,**kwargs):
+        def chat(self,messages,*,schema,max_tokens):
             prompt=messages[0]['content']
             if 'Evaluate whether' in prompt:
+                assert schema['properties']['sufficient']['type']=='boolean'
                 return ProviderResult({'sufficient':True,'refined_query':'','reason':'Relevant agency remit',
                                        'scope':'context','supports_priority':True,'supports_repairs':True},{})
+            assert schema['$defs']['Quote']['additionalProperties'] is False
             return ProviderResult({'category':'drainage','priority':'high','explanation':'Unsupported repairs are required.',
                                    'citations':[{'chunk_id':chunk['id'],'quote':passage}]},{})
 
@@ -191,7 +196,7 @@ def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
     chunk={'id':'test','text':passage,'source_id':'source','title':'Fixture',
            'source_url':'https://example.org/test','revision':'test','start':0,'end':len(passage)}
     calls=[]
-    def invoke(messages):
+    def invoke(messages,*,schema):
         calls.append(messages)
         quote=passage if repair_succeeds and len(calls)==2 else 'This quote never appeared in the source.'
         return ProviderResult({'category':'drainage','priority':'unassessed','explanation':'Fixture assessment',
