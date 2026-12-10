@@ -174,9 +174,9 @@ def test_context_only_guidance_is_cited_without_a_technical_conclusion():
                 assert schema['properties']['sufficient']['type']=='boolean'
                 return ProviderResult({'sufficient':True,'refined_query':'','reason':'Relevant agency remit',
                                        'scope':'context','supports_priority':True,'supports_repairs':True},{})
-            assert schema['$defs']['Quote']['additionalProperties'] is False
+            assert schema['properties']['passage_ids']['items']['type']=='string'
             return ProviderResult({'category':'drainage','priority':'high','explanation':'Unsupported repairs are required.',
-                                   'citations':[{'chunk_id':chunk['id'],'quote':passage}]},{})
+                                   'passage_ids':['P1']},{})
 
     graph=build_graph(lambda *_:[chunk],Provider())
     result=execute_graph(graph,'Citizen reports water near a drain','Pakistan')['draft']
@@ -189,7 +189,7 @@ def test_context_only_guidance_is_cited_without_a_technical_conclusion():
 
 
 @pytest.mark.parametrize('repair_succeeds',[True,False])
-def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
+def test_grounding_repair_only_accepts_supplied_passage_ids(repair_succeeds):
     from app.ai.workflow import AssessmentNodes
     from app.ai.providers import ProviderResult
     passage='This temporary test passage contains no municipal policy.'
@@ -198,9 +198,9 @@ def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
     calls=[]
     def invoke(messages,*,schema):
         calls.append(messages)
-        quote=passage if repair_succeeds and len(calls)==2 else 'This quote never appeared in the source.'
+        passage_id='P1' if repair_succeeds and len(calls)==2 else 'invented'
         return ProviderResult({'category':'drainage','priority':'unassessed','explanation':'Fixture assessment',
-                               'citations':[{'chunk_id':'test','quote':quote}]},{})
+                               'passage_ids':[passage_id]},{})
 
     nodes=AssessmentNodes(None,invoke)
     state={'chunks':[chunk],'observation':'Test'}
@@ -211,7 +211,30 @@ def test_grounding_repair_still_requires_exact_citations(repair_succeeds):
             nodes.draft_node(state)
         assert error.value.code=='invalid_assessment_citation'
     assert len(calls)==2
-    assert 'verbatim' in calls[1][0]['content']
+    assert 'listed in the supplied sources' in calls[1][0]['content']
+
+def test_assessment_preserves_exact_passages_from_long_sources():
+    from app.ai.workflow import source_passages,validate_passage_draft
+    first='General notes about public infrastructure. '*18
+    second='Report standing water and inspect whether the storm drain is obstructed.'
+    text=first+'\n'+second
+    chunk={'id':'long','text':text,'source_id':'source','title':'Fixture guide',
+           'source_url':'https://example.org/source#page=8','revision':'test',
+           'start':0,'end':len(text),'page':8,'jurisdiction':'Pakistan'}
+
+    passages=source_passages([chunk])
+    assert len(passages)>1
+    assert all(passage['text'] in text and len(passage['text'])<=500
+               for passage,_ in passages.values())
+    passage_id=next(key for key,(passage,_) in passages.items() if second in passage['text'])
+    draft=validate_passage_draft({
+        'category':'unclassified','priority':'unassessed','explanation':'Drainage inspection context',
+        'passage_ids':[passage_id,passage_id],
+    },passages,[chunk])
+    assert len(draft['citations'])==1
+    assert second in draft['citations'][0]['quote']
+    assert draft['citations'][0]['page']==8
+
 
 def test_assessment_falls_back_to_pakistan_only_without_a_local_draft(monkeypatch):
     from types import SimpleNamespace

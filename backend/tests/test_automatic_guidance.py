@@ -56,7 +56,7 @@ def test_city_reference_never_supports_local_priority_or_repairs():
         return ProviderResult({
             'category':'roads','priority':'high',
             'explanation':'Document visible pavement cracking during a qualified inspection.',
-            'citations':[{'chunk_id':'chunk','quote':passage}],
+            'passage_ids':['P1'],
         },{})
     result=AssessmentNodes(None,draft).draft_node({
         'observation':'Road report in Karachi','chunks':[source],
