@@ -56,6 +56,8 @@ def create_batch(data: BatchCreate,idempotency_key: UUID=Header(),db: Session=De
 @router.get('',response_model=InspectionPage)
 def inspections(incident_id: UUID | None=None,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
     query=select(Inspection)
+    if user.role=='staff':
+        query=query.where(Inspection.inspector_id==user.id)
     if incident_id:
         query=query.where(Inspection.incident_id==str(incident_id))
     total=db.scalar(select(func.count()).select_from(query.subquery()))
@@ -64,6 +66,6 @@ def inspections(incident_id: UUID | None=None,limit: int=Query(50,ge=1,le=100),o
 @router.get('/{inspection_id}',response_model=InspectionOut)
 def inspection(inspection_id: str,db: Session=Depends(session),user: User=Depends(staff)):
     record=db.get(Inspection,inspection_id)
-    if record is None:
+    if record is None or (user.role=='staff' and record.inspector_id!=user.id):
         raise HTTPException(404,'Inspection not found')
     return record

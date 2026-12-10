@@ -28,6 +28,9 @@ def test_assignment_profiles_are_admin_only_and_persist(client):
     member=client.get('/api/staff').json()['items'][0]
     update_path=path+'/'+member['id']
     values={'specialties':['drainage','roads'],'available':True,'max_open_orders':3}
+    with client.app.state.sessions() as db:
+        db.get(User,member['id']).role='staff'
+        db.commit()
     assert client.get(path).status_code==403
     assert client.put(update_path,json=values).status_code==403
     with client.app.state.sessions() as db:

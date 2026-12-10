@@ -5,7 +5,7 @@ from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import AwareDatetime,Field
 from sqlalchemy import select,func,delete
 from sqlalchemy.orm import Session
-from .auth import admin,current_user,staff,throttle
+from .auth import admin,current_user,throttle
 from .database import session
 from .models import AuthSession,User,Incident,AuditRecord
 from .operations_models import DuplicateReview,StaffAssignmentProfile
@@ -102,7 +102,7 @@ def save_assignment_profile(user_id: str,data: AssignmentProfileInput,db: Sessio
 
 @router.get('/staff')
 def staff_directory(q: str=Query('',max_length=64),limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),
-                    db: Session=Depends(session),user: User=Depends(staff)):
+                    db: Session=Depends(session),user: User=Depends(admin)):
     query=select(User).where(User.role.in_(['staff','admin']))
     if q:
         query=query.where(User.username.contains(q.lower(),autoescape=True))
@@ -112,7 +112,7 @@ def staff_directory(q: str=Query('',max_length=64),limit: int=Query(50,ge=1,le=1
             'total':total,'limit':limit,'offset':offset}
 
 @router.patch('/incidents/{incident_id}/classification',response_model=IncidentOut)
-def classify(incident_id: str,data: Classification,db: Session=Depends(session),user: User=Depends(staff)):
+def classify(incident_id: str,data: Classification,db: Session=Depends(session),user: User=Depends(admin)):
     incident=find(db,incident_id,user)
     if incident.version!=data.version:
         raise HTTPException(409,'Incident changed; reload before retrying')
@@ -125,19 +125,19 @@ def classify(incident_id: str,data: Classification,db: Session=Depends(session),
 @router.get('/geography/nearby',response_model=NearbyPage)
 def nearby_incidents(latitude: float=Query(ge=-90,le=90,allow_inf_nan=False),longitude: float=Query(ge=-180,le=180,allow_inf_nan=False),
                      radius_m: float=Query(500,ge=1,le=50000,allow_inf_nan=False),category: Category | None=None,status: Status | None=None,
-                     limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
+                     limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(admin)):
     return nearby(db,latitude,longitude,radius_m,limit,offset,category,status)
 
 @router.get('/incidents/{incident_id}/duplicate-candidates',response_model=NearbyPage)
 def duplicate_candidates(incident_id: str,radius_m: float=Query(250,ge=1,le=5000,allow_inf_nan=False),days: int=Query(30,ge=1,le=365),
-                         limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
+                         limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(admin)):
     incident=find(db,incident_id,user)
     return nearby(db,incident.latitude,incident.longitude,radius_m,limit,offset,
                   category=incident.category if incident.category!='unclassified' else None,
                   exclude=incident.id,since=utc(datetime.now(timezone.utc)-timedelta(days=days)),active_only=True)
 
 @router.post('/incidents/{incident_id}/duplicate-reviews',response_model=ReviewOut,status_code=201)
-def review_duplicate(incident_id: str,data: ReviewCreate,db: Session=Depends(session),user: User=Depends(staff)):
+def review_duplicate(incident_id: str,data: ReviewCreate,db: Session=Depends(session),user: User=Depends(admin)):
     find(db,incident_id,user)
     if incident_id==str(data.candidate_id):
         raise HTTPException(422,'An incident cannot duplicate itself')
@@ -147,12 +147,12 @@ def review_duplicate(incident_id: str,data: ReviewCreate,db: Session=Depends(ses
     return review
 
 @router.get('/incidents/{incident_id}/duplicate-reviews',response_model=list[ReviewOut])
-def duplicate_reviews(incident_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
+def duplicate_reviews(incident_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(admin)):
     find(db,incident_id,user)
     return db.scalars(select(DuplicateReview).where(DuplicateReview.incident_id==incident_id).order_by(DuplicateReview.created_at.desc(),DuplicateReview.id).offset(offset).limit(limit)).all()
 
 @router.get('/analytics/summary')
-def analytics(since: AwareDatetime | None=None,until: AwareDatetime | None=None,category: Category | None=None,status: Status | None=None,db: Session=Depends(session),user: User=Depends(staff)):
+def analytics(since: AwareDatetime | None=None,until: AwareDatetime | None=None,category: Category | None=None,status: Status | None=None,db: Session=Depends(session),user: User=Depends(admin)):
     # Default summaries include the current representable clock tick while keeping
     # explicitly supplied upper bounds exclusive.
     end=until or datetime.now(timezone.utc)+timedelta(microseconds=1)

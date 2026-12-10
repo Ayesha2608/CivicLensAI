@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped,mapped_column,Session
 from sqlalchemy.exc import IntegrityError
 from ..models import Base,User,Incident,Evidence,LifecycleEvent,AuditRecord,uid,now
 from ..database import session
-from ..auth import current_user,staff,throttle
+from ..auth import admin,current_user,throttle
 from ..routes import find,commit
 from ..schemas import IncidentCreate,IncidentOut,Input
 from ..media import canonical_wav,validate_media,MAX_BYTES
@@ -521,10 +521,12 @@ def save_demo_plan(db,run):
 
 @router.post('/incidents/{incident_id}/ai-assist',response_model=Output,status_code=201)
 def assist(incident_id:str,data:AssistRequest,request:Request,response:Response,idempotency_key:UUID=Header(),db:Session=Depends(session),user:User=Depends(current_user)):
+    incident=find(db,incident_id,user)
+    if user.role=='staff' and (incident.owner_id!=user.id or incident.status!='submitted'):
+        raise HTTPException(403,'An administrator must generate a fresh plan for assigned work')
     settings=request.app.state.ai_settings
     client=(ProviderClient(live(request).for_planning(),observer=recorder(request.app.state.sessions))
             if settings.plan_gemini_model or settings.plan_groq_model else provider(request))
-    incident=find(db,incident_id,user)
     # Replays remain valid after a later human review increments the incident version.
     run,fresh=reserve(db,user,idempotency_key,'assistance',{'incident_id':incident_id,**data.model_dump()},response,incident_id=incident_id,incident_version=data.version)
     if not fresh:return visible_run(run,user,incident)
@@ -648,9 +650,10 @@ def orchestrate_plan(client,request,db,run,incident,checkpoint,jurisdiction):
 
 def visible_run(run,user,incident):
     hidden={'checkpoint'}
-    if user.role=='citizen':hidden.update({'duplicate_candidates','staff_evidence_review'})
+    if user.role!='admin':hidden.add('duplicate_candidates')
+    if user.role=='citizen':hidden.add('staff_evidence_review')
     result={key:value for key,value in run.result.items() if key not in hidden}
-    if run.kind=='assistance' and user.role!='citizen' and run.status in ('running','failed'):
+    if run.kind=='assistance' and user.role=='admin' and run.status in ('running','failed'):
         checkpoint=run.result.get('checkpoint',{})
         if 'duplicate_candidates' in checkpoint:
             result['duplicate_candidates']=checkpoint['duplicate_candidates']
@@ -677,7 +680,7 @@ def case_run(db,identifier,user):
     return run,find(db,run.incident_id,user)
 
 @router.post('/ai/assistance/{identifier}/approve',response_model=Output)
-def approve(identifier:str,data:Approval,db:Session=Depends(session),user:User=Depends(staff)):
+def approve(identifier:str,data:Approval,db:Session=Depends(session),user:User=Depends(admin)):
     run,incident=case_run(db,identifier,user)
     if run.version!=data.version or run.status!='awaiting_review' or incident.version!=run.incident_version:
         raise HTTPException(409,'Plan or incident changed; generate a fresh plan')
@@ -700,7 +703,7 @@ def approve(identifier:str,data:Approval,db:Session=Depends(session),user:User=D
     commit(db);return run
 
 @router.post('/ai/assistance/{identifier}/work-order',response_model=WorkOut)
-def plan_work(identifier:str,data:WorkCreate,db:Session=Depends(session),user:User=Depends(staff)):
+def plan_work(identifier:str,data:WorkCreate,db:Session=Depends(session),user:User=Depends(admin)):
     lock_workload(db,automatic=data.assignee_id is None)
     run,incident=case_run(db,identifier,user)
     if run.result.get('work_order_id'):return db.get(WorkOrder,run.result['work_order_id'])
@@ -713,7 +716,7 @@ def plan_work(identifier:str,data:WorkCreate,db:Session=Depends(session),user:Us
     commit(db);return order
 
 @router.post('/ai/assistance/{identifier}/reject',response_model=Output)
-def reject(identifier:str,data:Approval,db:Session=Depends(session),user:User=Depends(staff)):
+def reject(identifier:str,data:Approval,db:Session=Depends(session),user:User=Depends(admin)):
     run,incident=case_run(db,identifier,user)
     if run.version!=data.version or run.status!='awaiting_review':raise HTTPException(409,'Plan changed or already reviewed')
     run.status='rejected'

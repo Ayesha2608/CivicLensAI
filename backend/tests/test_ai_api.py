@@ -7,12 +7,12 @@ from sqlalchemy import select
 from app.main import create_app
 from app.models import User
 from app.ai.models import KnowledgeDocument,KnowledgeChunk,AssessmentRun
-from tests.helpers import authenticate_staff
+from tests.helpers import authenticate_operator
 
 @pytest.fixture
 def client(tmp_path):
     with TestClient(create_app(f"sqlite:///{tmp_path/'ai.db'}",tmp_path/'files')) as c:
-        authenticate_staff(c)
+        authenticate_operator(c,'admin')
         yield c
 
 def admin(client):
@@ -40,6 +40,9 @@ def pending_run(client):
 
 def test_knowledge_requires_admin_and_preserves_revision_provenance(client):
     body={'title':'Isolated test source','source_url':'https://example.org/fixture','revision':'test-1','jurisdiction':'test-scope','text':'An isolated test passage with no actual municipal guidance. '*5}
+    with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='staff'
+        db.commit()
     assert client.post('/api/knowledge/documents',json=body).status_code==403
     admin(client)
     first=client.post('/api/knowledge/documents',json=body)

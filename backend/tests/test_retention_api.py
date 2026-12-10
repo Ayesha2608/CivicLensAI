@@ -37,6 +37,9 @@ def test_retention_requires_confirmation_and_current_versions(client):
     assert client.get('/api/evidence/'+evidence['id']+'/download').status_code==200
 
 def test_retention_admin_only(client):
+    with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='staff'
+        db.commit()
     assert client.get('/api/administration/retention').status_code==403
     assert client.post('/api/administration/retention',json={}).status_code==403
 

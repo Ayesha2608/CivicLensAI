@@ -10,7 +10,7 @@ from sqlalchemy import select,func,text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
-from ..auth import staff,admin
+from ..auth import admin
 from ..database import session
 from ..models import User,AuditRecord,now
 from ..routes import commit
@@ -57,7 +57,7 @@ class ReportOut(BaseModel):
 
 
 @router.post('/reports',response_model=ReportOut,status_code=201)
-def create_report(data: ReportRequest,request: Request,response: Response,idempotency_key: UUID=Header(),db: Session=Depends(session),user: User=Depends(staff)):
+def create_report(data: ReportRequest,request: Request,response: Response,idempotency_key: UUID=Header(),db: Session=Depends(session),user: User=Depends(admin)):
     start=data.since.astimezone(timezone.utc).isoformat();end=data.until.astimezone(timezone.utc).isoformat()
     request_hash=digest({'since':start,'until':end})
     query=select(AdministrativeReport).where(AdministrativeReport.created_by==user.id,AdministrativeReport.request_key==str(idempotency_key))
@@ -112,19 +112,19 @@ def create_report(data: ReportRequest,request: Request,response: Response,idempo
 
 
 @router.get('/reports',response_model=list[ReportOut])
-def reports(limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
+def reports(limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(admin)):
     return db.scalars(select(AdministrativeReport).order_by(AdministrativeReport.created_at.desc(),AdministrativeReport.id).offset(offset).limit(limit)).all()
 
 
 @router.get('/reports/{report_id}',response_model=ReportOut)
-def get_report(report_id: str,db: Session=Depends(session),user: User=Depends(staff)):
+def get_report(report_id: str,db: Session=Depends(session),user: User=Depends(admin)):
     report=db.get(AdministrativeReport,report_id)
     if report is None:raise HTTPException(404,'Report not found')
     return report
 
 
 @router.post('/reports/{report_id}/review',response_model=ReportOut)
-def review_report(report_id: str,data: Review,db: Session=Depends(session),user: User=Depends(staff)):
+def review_report(report_id: str,data: Review,db: Session=Depends(session),user: User=Depends(admin)):
     report=get_report(report_id,db,user)
     if report.status!='awaiting_review' or report.version!=data.version:raise HTTPException(409,'Report is no longer awaiting this review')
     if digest(report.snapshot)!=report.snapshot_hash:raise HTTPException(409,'Snapshot integrity check failed')
@@ -137,7 +137,7 @@ def review_report(report_id: str,data: Review,db: Session=Depends(session),user:
 
 
 @router.get('/evaluation')
-def evaluation(db: Session=Depends(session),user: User=Depends(staff)):
+def evaluation(db: Session=Depends(session),user: User=Depends(admin)):
     def counts(model):return dict(db.execute(select(model.status,func.count()).group_by(model.status)).all())
     assessments=counts(AssessmentRun);reviewed=assessments.get('approved',0)+assessments.get('rejected',0)
     return {'assessments':assessments,'media':counts(MediaAnalysis),'reports':counts(AdministrativeReport),

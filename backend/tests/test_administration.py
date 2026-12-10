@@ -130,6 +130,7 @@ def test_trace_export_is_admin_only_and_failure_does_not_change_business_records
     from app.models import User
     from sqlalchemy import select
     with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='staff'
         trace=AITrace(metadata_values={'operation':'chat','status':'success'});db.add(trace);db.commit();trace_id=trace.id
     url='/api/administration/traces/'+trace_id+'/export'
     assert client.post(url,json={'allow_external_processing':True}).status_code==403

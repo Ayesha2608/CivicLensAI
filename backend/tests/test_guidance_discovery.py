@@ -158,6 +158,9 @@ def test_pdf_discovery_retains_verbatim_text_and_physical_page():
 def test_discovery_requires_admin_and_indexing_requires_approval(client,monkeypatch):
     path='/api/knowledge/discovery'
     query={'category':'drainage','region':'Lahore'}
+    with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='staff'
+        db.commit()
     assert client.post(path,json=query).status_code==403
     with client.app.state.sessions() as db:
         db.scalar(select(User)).role='admin'

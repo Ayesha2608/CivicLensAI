@@ -11,9 +11,101 @@ export function Inspections(){
  const [offset,setOffset]=useState(0);const records=useResource<Records<Inspection>>('/inspections?limit=20&offset='+offset);
  return <><div className="workspace-heading"><div><h1>Care starts in the field.</h1><p>Record what was inspected, including places where no issue was found.</p></div></div><div className="op-grid"><section className="surface detail-section"><h2>Inspection record</h2><InspectionBatch onSaved={records.reload}/></section><section className="surface detail-section"><h2>Inspection history</h2><ResourceState {...records}/>{records.data?.items.map(item=><article className="op-card" key={item.id}><h3>{item.title}</h3><span className="badge">{label(item.condition)}</span><p>{item.findings}</p><small>{date(item.observed_at)}</small>{item.incident_id&&<p><a href={'#/app/incidents/'+item.incident_id}>Open linked incident →</a></p>}</article>)}{records.data&&!records.data.items.length&&<p>No inspections recorded yet.</p>}<Pager offset={offset} count={records.data?.items.length||0} total={records.data?.total} onChange={setOffset}/></section></div></>;
 }
+function WorkOrderCard({order,user,reload}:{order:Work;user:User;reload:()=>void}){
+ const admin=user.role==='admin';
+ const mine=order.assignee_id===user.id;
+ const next=workTransitions(order.status).filter(status=>admin||status!=='cancelled');
+ const active=order.status==='planned'||order.status==='in_progress';
+ const path='/work-orders/'+order.id;
+ return <article className="op-card">
+  <h3>{order.title}</h3>
+  <span className="badge">{label(order.status)}</span>
+  <p>{order.instructions}</p>
+  <p>Due: {order.due_at?date(order.due_at):'No deadline'} · {mine?'Assigned to you':order.assignee_username?'Assigned to '+order.assignee_username:'Unassigned'}</p>
+  {admin&&!order.assignee_id&&order.events[0]&&<p>{order.events[0].note}</p>}
+  <a href={'#/app/incidents/'+order.incident_id}>Open incident →</a>
+  <details>
+   <summary>History and updates</summary>
+   <ol className="timeline">{order.events.map(event=><li key={event.id}>
+    <strong>{label(event.status)}</strong><p className="description">{event.note}</p><small>{date(event.created_at)}</small>
+   </li>)}</ol>
+   {next.length>0&&<ActionForm key={order.version} onSuccess={reload} title="Update work status"
+    submit={data=>({path,method:'PATCH',body:{status:data.get('status'),note:data.get('note'),version:order.version,
+     ...(admin?{assignee_id:data.get('assignee_id')||null}:{})}})}>
+    <Field name="status" title="Next status"><select name="status">
+     {next.map(status=><option key={status} value={status}>{label(status)}</option>)}
+     {admin&&<option value={order.status}>Keep status (reassignment only)</option>}
+    </select></Field>
+    {admin&&<AssigneeField optional/>}
+    <Field name="note" title="Work note" type="textarea" minLength={3} maxLength={2000}/>
+   </ActionForm>}
+  </details>
+  {mine&&active&&<>
+   <details>
+    <summary>Record progress</summary>
+    <ActionForm key={order.version} onSuccess={reload} title="Save progress"
+     submit={data=>({path:path+'/progress',body:{completed:data.get('completed'),remaining:data.get('remaining'),version:order.version}})}>
+     <Field name="completed" title="What has been done?" type="textarea" minLength={3} maxLength={950}/>
+     <Field name="remaining" title="What still needs to be done?" type="textarea" minLength={3} maxLength={950}/>
+    </ActionForm>
+   </details>
+   <details>
+    <summary>Request help from an admin</summary>
+    <ActionForm key={order.version} onSuccess={reload} title="Send request"
+     submit={data=>({path:path+'/support',body:{kind:data.get('kind'),note:data.get('note'),version:order.version}})}>
+     <Field name="kind" title="What do you need?"><select name="kind">
+      <option value="support">Support or resources</option><option value="staffing">Additional staff</option>
+     </select></Field>
+     <Field name="note" title="Tell the administrator what is needed" type="textarea" minLength={3} maxLength={1900}/>
+    </ActionForm>
+   </details>
+  </>}
+ </article>;
+}
+
 export function Maintenance({user,incidentId=''}:{user:User;incidentId?:string}){
- const [offset,setOffset]=useState(0),[status,setStatus]=useState('');const records=useResource<Records<Work>>(`/work-orders?limit=20&offset=${offset}${status?'&status='+status:''}`);
- return <><div className="workspace-heading"><div><h1>From attention to action.</h1><p>Plan maintenance for reviewed, open incidents. Every change leaves a work note.</p></div></div><details open={!!incidentId} className="surface detail-section"><summary>Create a work order</summary><ActionForm title="Plan maintenance" onSuccess={records.reload} submit={d=>({path:'/incidents/'+encodeURIComponent(String(d.get('incident_id')))+'/work-orders',body:{title:d.get('title'),instructions:d.get('instructions'),assignee_id:d.get('assignee_id')||null,assignment_category:d.get('assignment_category')||null,due_at:d.get('due_at')?localToUTC(String(d.get('due_at'))):null}})}><Field name="incident_id" title="Incident ID" defaultValue={incidentId}/><Field name="title" title="Work title" minLength={3} maxLength={160}/><Field name="instructions" title="Work instructions" type="textarea" minLength={5} maxLength={10000}/><WorkAssignmentFields/><Field name="due_at" title="Due at (your local time, optional)" type="datetime-local" required={false}/></ActionForm></details><section className="surface detail-section"><div className="section-heading"><h2>Maintenance register</h2><button className="button button-outline" onClick={records.reload}>Refresh work</button><select aria-label="Work status" value={status} onChange={e=>{setStatus(e.target.value);setOffset(0);}}><option value="">All work</option>{['planned','in_progress','completed','cancelled'].map(v=><option key={v}>{v}</option>)}</select></div><ResourceState {...records}/>{records.data?.items.map(item=><article className="op-card" key={item.id}><div className="section-heading"><h3>{item.title}</h3><span className="badge">{label(item.status)}</span></div><p>{item.instructions}</p><p>Due: {item.due_at?date(item.due_at):'No deadline'} · {item.assignee_id?(item.assignee_id===user.id?'Assigned to you':'Assigned to '+(item.assignee_username||item.assignee_id)):'Unassigned - needs staff attention'}</p>{!item.assignee_id&&item.events[0]&&<p>{item.events[0].note}</p>}<a href={'#/app/incidents/'+item.incident_id}>Open incident →</a><details><summary>History and updates</summary><ol className="timeline">{item.events.map(e=><li key={e.id}><strong>{label(e.status)}</strong><p>{e.note}</p><small>{date(e.created_at)}</small></li>)}</ol>{workTransitions(item.status).length>0&&<ActionForm key={item.version} onSuccess={records.reload} title="Update work" submit={d=>({path:'/work-orders/'+item.id,method:'PATCH',body:{status:d.get('status'),note:d.get('note'),version:item.version,assignee_id:d.get('assignee_id')||null}})}><Field name="status" title="Next status"><select name="status">{workTransitions(item.status).map(v=><option key={v}>{v}</option>)}<option value={item.status}>Keep status (reassignment only)</option></select></Field><AssigneeField optional/><Field name="note" title="Work note" minLength={3} maxLength={2000}/></ActionForm>}</details></article>)}{records.data&&!records.data.items.length&&<p>No work orders match this view.</p>}<Pager offset={offset} count={records.data?.items.length||0} total={records.data?.total} onChange={setOffset}/></section></>;
+ const [offset,setOffset]=useState(0),[status,setStatus]=useState('');
+ const admin=user.role==='admin';
+ const params=new URLSearchParams({limit:'20',offset:String(offset)});
+ if(status)params.set('status',status);
+ if(incidentId)params.set('incident_id',incidentId);
+ const records=useResource<Records<Work>>('/work-orders?'+params);
+ return <>
+  <div className="workspace-heading"><div>
+   <h1>{admin?'Maintenance':'My work orders'}</h1>
+   <p>{admin?'Plan and track maintenance across the workspace.':'Track your assignments, record progress, and ask for help.'}</p>
+  </div></div>
+  {admin&&<details className="surface detail-section">
+   <summary>Create a work order</summary>
+   <ActionForm title="Plan maintenance" onSuccess={records.reload}
+    submit={data=>({path:'/incidents/'+encodeURIComponent(String(data.get('incident_id')))+'/work-orders',body:{
+     title:data.get('title'),instructions:data.get('instructions'),assignee_id:data.get('assignee_id')||null,
+     assignment_category:data.get('assignment_category')||null,
+     due_at:data.get('due_at')?localToUTC(String(data.get('due_at'))):null,
+    }})}>
+    <Field name="incident_id" title="Incident ID" defaultValue={incidentId}/>
+    <Field name="title" title="Work title" minLength={3} maxLength={160}/>
+    <Field name="instructions" title="Work instructions" type="textarea" minLength={5} maxLength={10000}/>
+    <WorkAssignmentFields/>
+    <Field name="due_at" title="Due at (your local time, optional)" type="datetime-local" required={false}/>
+   </ActionForm>
+  </details>}
+  <section className="surface detail-section">
+   <div className="section-heading">
+    <h2>{incidentId?'Work for this incident':admin?'Maintenance register':'Assigned to me'}</h2>
+    <button className="button button-outline" onClick={records.reload}>Refresh work</button>
+    <select aria-label="Work status" value={status} onChange={event=>{setStatus(event.target.value);setOffset(0);}}>
+     <option value="">All work</option>
+     {['planned','in_progress','completed','cancelled'].map(value=><option key={value} value={value}>{label(value)}</option>)}
+    </select>
+   </div>
+   {incidentId&&<a href="#/app/maintenance">View all {admin?'work orders':'my work orders'}</a>}
+   <ResourceState {...records}/>
+   {records.data?.items.map(order=><WorkOrderCard key={order.id} order={order} user={user} reload={records.reload}/>)}
+   {records.data&&!records.data.items.length&&<p>{admin?'No work orders match this view.':'No assigned work orders match this view.'}</p>}
+   <Pager offset={offset} count={records.data?.items.length||0} total={records.data?.total} onChange={setOffset}/>
+  </section>
+ </>;
 }
 export function Geography(){
  const [params,setParams]=useState(''),[offset,setOffset]=useState(0),[filters,setFilters]=useState({category:'',status:'',priority:''});const query=new URLSearchParams(Object.entries(filters).filter(([,value])=>value));const records=useResource<Records<Incident>>('/incidents?limit=20&offset='+offset+'&'+query);const nearby=useResource<{items:{incident:Incident;distance_m:number}[];total:number;distance_method:string}>(params?'/geography/nearby?'+params+'&limit=20&offset='+offset:null);

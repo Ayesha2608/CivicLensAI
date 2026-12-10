@@ -6,7 +6,7 @@ CivicLens is a modular FastAPI application with a React frontend. The [root READ
 
 Residents and staff have separate entry points for citizen reports and field inspections. The API enforces role and record access on each request. PostgreSQL stores incidents, evidence metadata, review decisions, work orders, and lifecycle events. PostGIS supports nearby report searches and map views. Staff can confirm or dismiss a duplicate relationship. Each original report retains its own record and evidence.
 
-Work orders can be created after staff authorization. When automatic assignment is selected, CivicLens considers available staff qualified for the category and their open workload. Orders with no eligible assignee remain unassigned.
+Administrators can create work orders after reviewing an incident. When automatic assignment is selected, CivicLens considers available staff qualified for the category and their open workload. Orders with no eligible assignee remain unassigned.
 
 ## AI services
 
@@ -18,7 +18,7 @@ Work orders can be created after staff authorization. When automatic assignment 
 
 ## Operational boundaries
 
-External AI processing requires consent. Source coverage and provider availability affect generated results. Staff remain responsible for authorizing work. Evidence files require authenticated access and need persistent storage when deployed.
+External AI processing requires consent. Source coverage and provider availability affect generated results. Administrators authorize work, and staff update the status of their assignments. Evidence files require authenticated access and need persistent storage when deployed.
 
 - [Authentication and evidence](authentication-and-evidence.md)
 - [AI integration](ai-integration.md)

@@ -8,18 +8,30 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import StaleDataError
 from .models import Incident, LifecycleEvent
 from .schemas import IncidentCreate, IncidentOut, IncidentDetailOut, IncidentPage, LocationVerification, Transition, Source, Status
-from .auth import current_user, staff
+from .auth import admin, current_user, staff
 from .database import session
 from .models import AuditRecord,User
-from .operations_models import WorkOrder
+from .operations_models import WorkOrder,WORK_SUPPORT_REQUESTED
 from .operations_schemas import Category,utc
 
 router = APIRouter()
 TRANSITIONS = {'submitted':{'triaged','rejected'}, 'triaged':{'approved','assigned','rejected'}, 'approved':{'assigned','triaged','rejected'}, 'assigned':{'in_progress','triaged'}, 'in_progress':{'resolved','triaged'}, 'resolved':{'triaged'}, 'rejected':{'triaged'}}
 
+def visible_incidents(user):
+    if user.role=='admin':
+        return ()
+    owns=Incident.owner_id==user.id
+    if user.role=='citizen':
+        return (owns,)
+    assigned=select(WorkOrder.id).where(
+        WorkOrder.incident_id==Incident.id,WorkOrder.assignee_id==user.id,
+    ).exists()
+    return (or_(owns,assigned),)
+
+
 def find(db, incident_id, user):
-    incident = db.get(Incident,incident_id)
-    if incident is None or (user.role=='citizen' and incident.owner_id!=user.id):
+    incident=db.scalar(select(Incident).where(Incident.id==incident_id,*visible_incidents(user)))
+    if incident is None:
         raise HTTPException(404,'Incident not found')
     return incident
 
@@ -63,8 +75,13 @@ def workspace_briefing(view: Literal['open','overdue','completed']='open',
     orders=db.execute(select(WorkOrder.id,WorkOrder.incident_id,WorkOrder.title,WorkOrder.status,WorkOrder.due_at)
         .where(mine,filters[view]).order_by(WorkOrder.due_at.asc().nulls_last(),WorkOrder.created_at.desc()).limit(5)
         ).mappings().all()
-    awaiting=db.scalar(select(func.count()).select_from(Incident).where(Incident.status=='submitted'))
-    return {'role':'staff','counts':dict(counts),'awaiting_review':awaiting,'orders':[dict(row) for row in orders]}
+    awaiting=db.scalar(select(func.count()).select_from(Incident).where(Incident.status=='submitted',*visible_incidents(user)))
+    result={'role':'staff','counts':dict(counts),'awaiting_review':awaiting,'orders':[dict(row) for row in orders]}
+    if user.role=='admin':
+        result['support_requests']=db.scalar(select(func.count()).select_from(AuditRecord).where(
+            AuditRecord.action==WORK_SUPPORT_REQUESTED,AuditRecord.details['acknowledged_by'].as_string().is_(None),
+        ))
+    return result
 
 @router.post('/incidents', response_model=IncidentOut, status_code=201)
 def create(data: IncidentCreate, db: Session = Depends(session), user: User=Depends(current_user)):
@@ -79,9 +96,7 @@ def create(data: IncidentCreate, db: Session = Depends(session), user: User=Depe
 
 @router.get('/incidents', response_model=IncidentPage)
 def listing(source: Source | None = None, status: Status | None = None, category: Category | None=None, q: str | None=Query(None,min_length=1,max_length=160), priority: Literal['unassessed','low','medium','high'] | None=None, limit: int = Query(50,ge=1,le=100), offset: int = Query(0,ge=0), db: Session = Depends(session), user: User=Depends(current_user)):
-    query = select(Incident)
-    if user.role=='citizen':
-        query=query.where(Incident.owner_id==user.id)
+    query = select(Incident).where(*visible_incidents(user))
     if source:
         query = query.where(Incident.source == source)
     if status:
@@ -98,7 +113,7 @@ def listing(source: Source | None = None, status: Status | None = None, category
 
 @router.get('/incidents/geojson')
 def geojson(db: Session = Depends(session), user: User=Depends(staff)):
-    rows = db.scalars(select(Incident).where(Incident.latitude.is_not(None),Incident.longitude.is_not(None))
+    rows = db.scalars(select(Incident).where(Incident.latitude.is_not(None),Incident.longitude.is_not(None),*visible_incidents(user))
                       .order_by(Incident.created_at.desc()).limit(1000)).all()
     return {'type':'FeatureCollection','features':[{'type':'Feature','geometry':{'type':'Point','coordinates':[i.longitude,i.latitude]},'properties':{'id':i.id,'title':i.title,'status':i.status}} for i in rows], 'limit':1000}
 
@@ -117,7 +132,7 @@ def detail(incident_id: str, db: Session = Depends(session), user: User=Depends(
     return incident_detail(db,find(db,incident_id,user))
 
 @router.patch('/incidents/{incident_id}/location',response_model=IncidentOut)
-def verify_location(incident_id: str,data: LocationVerification,db: Session=Depends(session),user: User=Depends(staff)):
+def verify_location(incident_id: str,data: LocationVerification,db: Session=Depends(session),user: User=Depends(admin)):
     incident=find(db,incident_id,user)
     if incident.version!=data.version:
         raise HTTPException(409,'Incident changed; reload before retrying')
@@ -133,7 +148,7 @@ def verify_location(incident_id: str,data: LocationVerification,db: Session=Depe
     return incident
 
 @router.patch('/incidents/{incident_id}/lifecycle', response_model=IncidentDetailOut)
-def transition(incident_id: str, data: Transition, db: Session = Depends(session), user: User=Depends(staff)):
+def transition(incident_id: str, data: Transition, db: Session = Depends(session), user: User=Depends(admin)):
     incident = find(db,incident_id,user)
     if incident.version != data.version:
         raise HTTPException(409,'Incident changed; reload before retrying')
@@ -157,14 +172,14 @@ def transition(incident_id: str, data: Transition, db: Session = Depends(session
     commit(db)
     return incident_detail(db,incident)
 
-def counts(db):
-    return dict(db.execute(select(Incident.status,func.count()).group_by(Incident.status)).all())
+def counts(db,user):
+    return dict(db.execute(select(Incident.status,func.count()).where(*visible_incidents(user)).group_by(Incident.status)).all())
 
 @router.get('/dashboard')
 def dashboard(db: Session = Depends(session), user: User=Depends(staff)):
-    statuses = counts(db)
+    statuses = counts(db,user)
     total = sum(statuses.values())
-    return {'total':total,'open':total-statuses.get('resolved',0)-statuses.get('rejected',0),'awaiting_review':statuses.get('submitted',0),'resolved':statuses.get('resolved',0),'by_status':statuses,'by_source':dict(db.execute(select(Incident.source,func.count()).group_by(Incident.source)).all())}
+    return {'total':total,'open':total-statuses.get('resolved',0)-statuses.get('rejected',0),'awaiting_review':statuses.get('submitted',0),'resolved':statuses.get('resolved',0),'by_status':statuses,'by_source':dict(db.execute(select(Incident.source,func.count()).where(*visible_incidents(user)).group_by(Incident.source)).all())}
 
 @router.get('/intelligence')
 def intelligence(request: Request, db: Session = Depends(session), user: User=Depends(staff)):

@@ -2,14 +2,14 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from app.main import create_app
-from tests.helpers import authenticate_staff
+from tests.helpers import authenticate_operator
 from app.models import User
 from app.operations_models import WorkOrder
 
 @pytest.fixture
 def client(tmp_path):
     with TestClient(create_app(f"sqlite:///{tmp_path/'operations.db'}",tmp_path/'uploads')) as c:
-        authenticate_staff(c)
+        authenticate_operator(c,'admin')
         yield c
 
 def incident(c,latitude=0,longitude=0):
@@ -279,3 +279,86 @@ def test_default_analytics_includes_records_on_the_current_clock_tick(client,mon
     monkeypatch.setattr('app.operations.datetime',FrozenDateTime)
     assert client.get('/api/analytics/summary').json()['total']==1
     assert client.get('/api/analytics/summary',params={'until':instant.isoformat()}).json()['total']==0
+
+
+def test_staff_can_manage_only_assigned_work_and_request_admin_support(client):
+    admin_header=client.headers['Authorization']
+    worker=authenticate_operator(client,username='assigned-worker')
+    worker_header=client.headers['Authorization']
+    colleague=authenticate_operator(client,username='other-worker')
+    colleague_header=client.headers['Authorization']
+
+    client.headers['Authorization']=admin_header
+    assigned,unrelated=incident(client),incident(client)
+    orders=[]
+    for record,assignee in [(assigned,worker),(unrelated,colleague)]:
+        base='/api/incidents/'+record['id']
+        assert client.patch(base+'/lifecycle',json={
+            'version':record['version'],'status':'triaged','reason':'Admin checked the report',
+        }).status_code==200
+        response=client.post(base+'/work-orders',json={
+            'title':'Inspect the reported problem','instructions':'Record condition and remaining work',
+            'assignee_id':assignee['id'],
+        })
+        assert response.status_code==201,response.text
+        orders.append(response.json())
+    own,other=orders
+    own_url='/api/work-orders/'+own['id']
+    other_url='/api/work-orders/'+other['id']
+
+    client.headers['Authorization']=worker_header
+    assert [order['id'] for order in client.get('/api/work-orders').json()['items']]==[own['id']]
+    assert client.get('/api/work-orders',params={'assignee_id':colleague['id']}).json()['total']==0
+    assert [record['id'] for record in client.get('/api/incidents').json()['items']]==[assigned['id']]
+    assert client.get('/api/dashboard').json()['total']==1
+    assert client.get('/api/incidents/'+unrelated['id']).status_code==404
+    assert client.get('/api/incidents/'+assigned['id']+'/ai-assistance').status_code==200
+    assert client.post('/api/incidents/'+assigned['id']+'/ai-assist',
+                       headers={'Idempotency-Key':str(uuid4())},
+                       json={'version':assigned['version'],'allow_external_processing':True}).status_code==403
+    assert client.get(other_url).status_code==404
+    assert client.get('/api/administration/work-support').status_code==403
+    assert client.get('/api/administration/reports').status_code==403
+    assert client.get('/api/staff').status_code==403
+    assert client.post('/api/incidents/'+assigned['id']+'/work-orders',json={
+        'title':'No permission','instructions':'Staff cannot create work',
+    }).status_code==403
+    assert client.patch('/api/incidents/'+assigned['id']+'/lifecycle',json={
+        'version':1,'status':'resolved','reason':'Admin decision required',
+    }).status_code==403
+
+    update={'version':own['version'],'status':'in_progress','note':'Started assigned work'}
+    assert client.patch(other_url,json=update).status_code==404
+    assert client.patch(own_url,json=update|{'assignee_id':colleague['id']}).status_code==403
+    assert client.patch(own_url,json=update|{'status':'cancelled'}).status_code==403
+    started=client.patch(own_url,json=update)
+    assert started.status_code==200,started.text
+    progress=client.post(own_url+'/progress',json={
+        'version':started.json()['version'],'completed':'Checked site access','remaining':'Assess the drain',
+    })
+    assert progress.status_code==201,progress.text
+    assert 'Work remaining: Assess the drain' in progress.json()['events'][-1]['note']
+    support_body={'version':progress.json()['version'],'kind':'staffing','note':'Another person is needed for access control'}
+    assert client.post(other_url+'/support',json=support_body).status_code==404
+    support=client.post(own_url+'/support',json=support_body)
+    assert support.status_code==201,support.text
+    assert client.post(own_url+'/support',json=support_body).status_code==409
+    assert 'Additional staff requested' in support.json()['events'][-1]['note']
+    completed=client.patch(own_url,json={
+        'version':support.json()['version'],'status':'completed','note':'Completed assigned inspection',
+    })
+    assert completed.status_code==200,completed.text
+
+    client.headers['Authorization']=admin_header
+    assert client.get('/api/work-orders').json()['total']==2
+    alert,=client.get('/api/administration/work-support').json()['items']
+    assert alert['order_id']==own['id'] and alert['requested_by']=='assigned-worker'
+    assert alert['kind']=='staffing' and alert['acknowledged_at'] is None
+    assert client.get('/api/workspace/briefing').json()['support_requests']==1
+    acknowledge=client.post('/api/administration/work-support/'+alert['id']+'/acknowledge')
+    assert acknowledge.status_code==200,acknowledge.text
+    assert client.get('/api/workspace/briefing').json()['support_requests']==0
+
+    client.headers['Authorization']=colleague_header
+    assert client.get(own_url).status_code==404
+    assert client.get(other_url).status_code==200

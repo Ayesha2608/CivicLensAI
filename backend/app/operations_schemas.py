@@ -72,6 +72,18 @@ class WorkUpdate(Input):
     note: str=Field(min_length=3,max_length=2000)
     version: int=Field(ge=1)
 
+class WorkProgress(Input):
+    completed: str=Field(min_length=3,max_length=950)
+    remaining: str=Field(min_length=3,max_length=950)
+    version: int=Field(ge=1)
+
+
+class WorkSupport(Input):
+    kind: Literal['support','staffing']
+    note: str=Field(min_length=3,max_length=1900)
+    version: int=Field(ge=1)
+
+
 class WorkEventOut(ORMOutput):
     id: str
     actor_id: str

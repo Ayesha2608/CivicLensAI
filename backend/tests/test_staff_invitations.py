@@ -6,6 +6,9 @@ from tests.test_operations import client
 def test_staff_invitation_is_single_use_and_revocation_ends_access(client):
     url='/api/auth/staff-invitations'
     username='new-staff-fixture'
+    with client.app.state.sessions() as db:
+        db.scalar(select(User)).role='staff'
+        db.commit()
     password='Invitation password 123!'
     assert client.post(url,json={'username':username}).status_code==403
     with client.app.state.sessions() as db:

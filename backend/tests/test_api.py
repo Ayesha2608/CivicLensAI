@@ -1,13 +1,13 @@
 import pytest
 from fastapi.testclient import TestClient
 from app.main import create_app
-from tests.helpers import authenticate_staff,jpeg_bytes,wav_bytes
+from tests.helpers import authenticate_operator,jpeg_bytes,wav_bytes
 
 
 @pytest.fixture
 def client(tmp_path):
     with TestClient(create_app(f"sqlite:///{tmp_path / 'test.db'}", tmp_path / 'uploads')) as c:
-        authenticate_staff(c)
+        authenticate_operator(c,'admin')
         yield c
 
 
@@ -77,7 +77,7 @@ def test_geojson_and_intelligence_use_real_records(client):
 def test_persistence_across_app_restart(tmp_path):
     db = f"sqlite:///{tmp_path / 'persistent.db'}"
     with TestClient(create_app(db, tmp_path/'files')) as c:
-        authenticate_staff(c)
+        authenticate_operator(c,'admin')
         a = report(c)
         authorization=c.headers['Authorization']
     with TestClient(create_app(db, tmp_path/'files')) as c:

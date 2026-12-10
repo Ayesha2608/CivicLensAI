@@ -4,16 +4,17 @@ from PIL import Image
 from sqlalchemy import select
 from app.models import User
 
-def authenticate_staff(client):
-    credentials={'username':'isolated-staff-fixture','password':'Only a temporary test password 482!'}
+def authenticate_operator(client,role='staff',username='isolated-staff-fixture'):
+    credentials={'username':username,'password':'Only a temporary test password 482!'}
     if client.post('/api/auth/register',json=credentials).status_code!=201:
         raise AssertionError('Test registration failed')
     with client.app.state.sessions() as db:
         user=db.scalar(select(User).where(User.username==credentials['username']))
-        user.role='staff';db.commit()
+        user.role=role;db.commit()
     response=client.post('/api/auth/login',json=credentials)
     assert response.status_code==200
     client.headers['Authorization']='Bearer '+response.json()['access_token']
+    return client.get('/api/auth/me').json()
 
 def jpeg_bytes():
     output=io.BytesIO()

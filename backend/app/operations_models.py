@@ -37,6 +37,9 @@ class Inspection(Base):
     category: Mapped[str]=mapped_column(String(24))
     created_at: Mapped[str]=mapped_column(String(40),default=now)
 
+WORK_SUPPORT_REQUESTED='work_support_requested'
+
+
 class WorkOrder(Base):
     __tablename__='work_orders'
     __table_args__=(CheckConstraint("status IN ('planned','in_progress','completed','cancelled')"),)

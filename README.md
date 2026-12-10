@@ -1,6 +1,6 @@
 # CivicLens AI
 
-CivicLens AI helps residents report infrastructure issues and gives staff an evidence-based starting point for inspection and maintenance. A resident can describe an issue, record a voice note, or attach a photo. CivicLens drafts the report, finds applicable guidance, and proposes next steps. Staff review the evidence and authorize any work.
+CivicLens AI helps residents report infrastructure issues and gives staff an evidence-based starting point for inspection and maintenance. A resident can describe an issue, record a voice note, or attach a photo. CivicLens drafts the report, finds applicable guidance, and proposes next steps. Administrators authorize work. Staff carry out their assigned tasks and record progress.
 
 [Live application](https://civic-lens-ai-chi.vercel.app/) · [API documentation](https://capable-art-production-32b4cfcc.up.railway.app/docs) · [OpenAPI schema](https://capable-art-production-32b4cfcc.up.railway.app/openapi.json) · [Backend status](https://capable-art-production-32b4cfcc.up.railway.app/api/health)
 
@@ -9,15 +9,15 @@ CivicLens AI helps residents report infrastructure issues and gives staff an evi
 | Role | Workflow |
 | --- | --- |
 | Resident | Report a problem using text, voice, or a photo. Review the draft, confirm where it happened, submit evidence, and follow the report's status. |
-| Staff | Review reports and citations, investigate evidence gaps and possible duplicates, record inspections, and approve response plans or create work orders. |
-| Administrator | Invite staff, manage assignment profiles and guidance, review activity and trends, and generate reports from recorded incident, inspection, and work-order counts. |
+| Staff | See assigned work, read incident evidence and AI plans, record inspections and progress, update work status, and request support. |
+| Administrator | Review evidence and AI plans, assign work, close incidents, handle support requests, manage staff and guidance, and generate administrative reports. |
 
 ## How the AI works
 
 1. **Draft the report.** With consent, CivicLens combines notes, speech transcription, and photo observations. The resident can confirm the location and correct facts before submitting.
 2. **Find and verify guidance.** When automatic guidance is enabled, the workflow searches official sources and falls back to curated PDFs and indexed guidance. It validates citations against source text and records the applicable area. When applicable guidance is insufficient, the plan focuses on inspection and information gathering.
-3. **Generate a plan and review evidence.** LangGraph coordinates assessment, action planning, and independent review. Staff can see missing evidence, conflicting or omitted details, and possible duplicates. Nearby matching combines location and text similarity.
-4. **Authorize work.** Staff decide whether to approve a plan and create a work order. They can choose an assignee or let CivicLens select an eligible specialist based on availability and workload.
+3. **Generate a plan and review evidence.** LangGraph coordinates assessment, action planning, and independent review. The review flags missing or conflicting evidence and suggests possible duplicates for administrators. Nearby matching combines location and text similarity.
+4. **Authorize work.** Administrators approve plans and create work orders. They can choose an assignee or let CivicLens select an eligible specialist based on availability and workload.
 
 CrewAI builds administrative reports from a saved activity snapshot. LangSmith supports administrator-triggered export of allowlisted operation metadata. The metadata-only export excludes report content, prompts, and responses.
 

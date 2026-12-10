@@ -6,7 +6,7 @@ import './workspace-assistant.css';
 type View='open'|'overdue'|'completed';
 type Briefing=
  |{role:'citizen';updates:{id:string;title:string;status:string;reason:string|null;updated_at:string}[]}
- |{role:'staff';counts:Record<View|'due_soon',number>;awaiting_review:number;orders:{id:string;incident_id:string;title:string;status:string;due_at:string|null}[]};
+ |{role:'staff';counts:Record<View|'due_soon',number>;awaiting_review:number;support_requests?:number;orders:{id:string;incident_id:string;title:string;status:string;due_at:string|null}[]};
 const topics:Record<View,string>={open:'My open work',overdue:'What’s overdue?',completed:'What’s done?'};
 
 export function WorkspaceAssistant({user}:{user:User}){
@@ -34,7 +34,8 @@ export function WorkspaceAssistant({user}:{user:User}){
   return()=>{abort.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load);};
  },[open,view,revision,staff,user.id]);
  const close=()=>{setOpen(false);launcher.current?.focus();};
- const pending=briefing?.role==='staff'?briefing.counts.overdue:0;
+ const support=briefing?.role==='staff'?briefing.support_requests??0:0;
+ const pending=briefing?.role==='staff'?briefing.counts.overdue+support:0;
 
  return <div className="workspace-assistant">
   {open&&<section id="workspace-assistant-panel" className="workspace-assistant-panel" aria-labelledby="workspace-assistant-title"
@@ -57,7 +58,10 @@ export function WorkspaceAssistant({user}:{user:User}){
      <a href="#/app/report" onClick={close}>Report an issue →</a>
     </>:<>
      <p>{briefing.counts.open} open · {briefing.counts.due_soon} due within 48 hours · {briefing.counts.overdue} overdue · {briefing.counts.completed} completed</p>
-     <a href="#/app/incidents?status=submitted" onClick={close}>{briefing.awaiting_review} in the shared review queue →</a>
+     {user.role==='admin'&&<>
+      <a href="#/app/incidents?status=submitted" onClick={close}>{briefing.awaiting_review} awaiting review →</a>
+      <a href="#/app/administration" onClick={close}>{support} new staff support requests →</a>
+     </>}
      {briefing.orders.length?<ul>{briefing.orders.map(item=><li key={item.id}>
       <a href={'#/app/maintenance?incident='+item.incident_id} onClick={close}>{item.title}</a>
       <p>{label(item.status)}{item.due_at?' · Due '+date(item.due_at):''}</p>
@@ -67,7 +71,7 @@ export function WorkspaceAssistant({user}:{user:User}){
   </section>}
   <button ref={launcher} type="button" className="button button-ink assistant-launcher" aria-expanded={open}
    aria-controls="workspace-assistant-panel" onClick={()=>setOpen(value=>!value)}>
-   <MessageCircle size={18}/>{staff?'Work reminders':'Report updates'}{pending>0&&<span aria-label={pending+' overdue orders'}>{pending}</span>}
+   <MessageCircle size={18}/>{staff?'Work reminders':'Report updates'}{pending>0&&<span aria-label={pending+' work notifications'}>{pending}</span>}
   </button>
  </div>;
 }

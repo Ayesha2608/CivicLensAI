@@ -228,7 +228,7 @@ def verify_sources(db,result):
     return list(documents.values())
 
 @router.post('/incidents/{incident_id}/assess',response_model=RunOut,status_code=201)
-def assess(incident_id: str,request: Request,response: Response,data: AssessRequest | None=None,idempotency_key: UUID | None=Header(None),db: Session=Depends(session),user: User=Depends(staff)):
+def assess(incident_id: str,request: Request,response: Response,data: AssessRequest | None=None,idempotency_key: UUID | None=Header(None),db: Session=Depends(session),user: User=Depends(admin)):
     settings=live(request).for_planning()
     if data is None or idempotency_key is None:raise HTTPException(422,'Jurisdiction, version, external-processing consent and Idempotency-Key are required')
     request_hash=hashlib.sha256(json.dumps({'incident_id':incident_id,'request':data.model_dump(mode='json')},sort_keys=True).encode()).hexdigest()
@@ -267,12 +267,12 @@ def assess(incident_id: str,request: Request,response: Response,data: AssessRequ
     return run
 
 @router.get('/incidents/{incident_id}/assessments',response_model=list[RunOut])
-def runs(incident_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
+def runs(incident_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(admin)):
     find(db,incident_id,user)
     return db.scalars(select(AssessmentRun).where(AssessmentRun.incident_id==incident_id).order_by(AssessmentRun.created_at.desc(),AssessmentRun.id).offset(offset).limit(limit)).all()
 
 @router.post('/assessments/{run_id}/review',response_model=RunOut)
-def review_assessment(run_id: str,data: Review,db: Session=Depends(session),user: User=Depends(staff)):
+def review_assessment(run_id: str,data: Review,db: Session=Depends(session),user: User=Depends(admin)):
     run=db.get(AssessmentRun,run_id)
     if not run:raise HTTPException(404,'Assessment not found')
     if run.version!=data.version or run.status!='awaiting_review':raise HTTPException(409,'Assessment is not awaiting this review version')
@@ -297,7 +297,7 @@ def active_evidence(db,evidence_id,user):
     return evidence
 
 @router.post('/evidence/{evidence_id}/analyze',response_model=MediaOut,status_code=201)
-def analyze_media(evidence_id: str,data: Consent,request: Request,response: Response,idempotency_key: UUID=Header(),db: Session=Depends(session),user: User=Depends(staff)):
+def analyze_media(evidence_id: str,data: Consent,request: Request,response: Response,idempotency_key: UUID=Header(),db: Session=Depends(session),user: User=Depends(admin)):
     settings=live(request);evidence=active_evidence(db,evidence_id,user)
     query=select(MediaAnalysis).where(MediaAnalysis.created_by==user.id,MediaAnalysis.request_key==str(idempotency_key))
     digest=hashlib.sha256((evidence_id+evidence.digest).encode()).hexdigest()
@@ -333,12 +333,12 @@ def analyze_media(evidence_id: str,data: Consent,request: Request,response: Resp
     return analysis
 
 @router.get('/evidence/{evidence_id}/analyses',response_model=list[MediaOut])
-def media_analyses(evidence_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(staff)):
+def media_analyses(evidence_id: str,limit: int=Query(50,ge=1,le=100),offset: int=Query(0,ge=0),db: Session=Depends(session),user: User=Depends(admin)):
     active_evidence(db,evidence_id,user)
     return db.scalars(select(MediaAnalysis).where(MediaAnalysis.evidence_id==evidence_id).order_by(MediaAnalysis.created_at.desc(),MediaAnalysis.id).offset(offset).limit(limit)).all()
 
 @router.post('/media-analyses/{analysis_id}/review',response_model=MediaOut)
-def review_media(analysis_id: str,data: Review,db: Session=Depends(session),user: User=Depends(staff)):
+def review_media(analysis_id: str,data: Review,db: Session=Depends(session),user: User=Depends(admin)):
     analysis=db.get(MediaAnalysis,analysis_id)
     if not analysis:raise HTTPException(404,'Media analysis not found')
     evidence=active_evidence(db,analysis.evidence_id,user)

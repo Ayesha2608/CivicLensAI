@@ -1,11 +1,11 @@
 from fastapi.testclient import TestClient
 from app.main import create_app
-from tests.helpers import authenticate_staff
+from tests.helpers import authenticate_operator
 
 
 def test_empty_database_has_no_seed_records(tmp_path):
     with TestClient(create_app(f"sqlite:///{tmp_path / 'empty.db'}", tmp_path/'uploads')) as client:
-        authenticate_staff(client)
+        authenticate_operator(client,'admin')
         assert client.get('/api/dashboard').json()['total'] == 0
         assert client.get('/api/incidents').json()['items'] == []
         assert client.get('/api/health').json()['ai_mode'] == 'disabled'
@@ -14,7 +14,7 @@ def test_empty_database_has_no_seed_records(tmp_path):
 
 def test_unconfigured_ai_never_writes_a_fake_assessment(tmp_path):
     with TestClient(create_app(f"sqlite:///{tmp_path / 'ai.db'}", tmp_path/'uploads')) as client:
-        authenticate_staff(client)
+        authenticate_operator(client,'admin')
         record = client.post('/api/incidents', json={
             'title':'Test fixture', 'description':'Temporary test observation',
             'source':'inspection','latitude':0,'longitude':0,
@@ -28,7 +28,7 @@ def test_unconfigured_ai_never_writes_a_fake_assessment(tmp_path):
 
 def test_ownership_history_survives_reassignment_and_reopening(tmp_path):
     with TestClient(create_app(f"sqlite:///{tmp_path / 'audit.db'}", tmp_path/'uploads')) as client:
-        authenticate_staff(client)
+        authenticate_operator(client,'admin')
         record = client.post('/api/incidents', json={
             'title':'Test fixture','description':'Temporary test observation',
             'source':'inspection','latitude':0,'longitude':0,
