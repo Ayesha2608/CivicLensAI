@@ -184,3 +184,30 @@ def test_late_worker_cannot_overwrite_recovered_report(client):
         with pytest.raises(StaleDataError):worker.commit()
         worker.rollback()
     assert client.get('/api/administration/reports/'+identifier).json()['status']=='failed'
+
+def test_crewai_provider_cooldown_survives_http_boundary(client,monkeypatch):
+    from app.ai.providers import ProviderError
+    from app.ai.settings import AISettings
+    report(client)
+    client.app.state.ai_settings=AISettings(mode='live',api_key='test-only',chat_model='test-only',
+                                           plan_groq_model='openai/gpt-oss-120b')
+    def fail(snapshot,provider):
+        assert provider.settings.chat_model=='openai/gpt-oss-120b'
+        raise ProviderError('rate_limited',retry_after=24)
+    monkeypatch.setattr('app.administration.routes.run_crew',fail)
+    attempt=client.post('/api/administration/reports',json=report_payload(),headers={'Idempotency-Key':str(uuid4())})
+    assert attempt.status_code==429
+    assert attempt.headers['Retry-After']=='24'
+    detail=attempt.json()['detail']
+    assert detail['code']=='rate_limited' and detail['retry_after_seconds']==24
+    saved=client.get('/api/administration/reports/'+detail['report_id']).json()
+    assert saved['status']=='failed' and saved['error_code']=='rate_limited'
+
+def test_crew_report_parser_accepts_executor_wrapper_but_requires_exact_metrics():
+    from app.administration.intelligence import InvalidCrewReport,parse_crew_report,validate_report
+    raw='Final Answer: '+chr(96)*3+'json\n{"summary":"Recorded incidents","findings":[{"metric":"incidents.total","value":3,"interpretation":"Reports were recorded"}],"recommendations":[],"limitations":["Window limited"]}\n'+chr(96)*3
+    parsed=parse_crew_report(raw)
+    assert validate_report(parsed,{'metrics':{'incidents.total':3}})['findings'][0]['value']==3
+    with pytest.raises(InvalidCrewReport) as error:
+        validate_report(parsed,{'metrics':{'incidents.total':4}})
+    assert error.value.code=='report_metric_mismatch'

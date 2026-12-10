@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import logging
 from datetime import datetime,timedelta,timezone
 from uuid import UUID
 from fastapi import APIRouter,Depends,Header,HTTPException,Query,Request,Response
@@ -18,7 +19,7 @@ from ..ai.models import AssessmentRun,MediaAnalysis
 from ..ai.providers import ProviderClient,ProviderError
 from ..ai.knowledge import DependencyUnavailable
 from .models import AdministrativeReport,AITrace
-from .intelligence import make_snapshot,run_crew,validate_report
+from .intelligence import InvalidCrewReport,make_snapshot,run_crew,validate_report
 from .observability import recorder,export_trace
 
 router=APIRouter(prefix='/administration',tags=['Administration'])
@@ -68,7 +69,7 @@ def create_report(data: ReportRequest,request: Request,response: Response,idempo
     if existing:return replay(existing)
     snapshot=make_snapshot(db,start,end)
     has_data=any(snapshot['metrics'].values())
-    settings=request.app.state.ai_settings
+    settings=request.app.state.ai_settings.for_planning()
     if has_data and settings.mode!='live':raise HTTPException(503,'Configure real AI before generating administrative reports')
     report=AdministrativeReport(created_by=user.id,request_key=str(idempotency_key),request_hash=request_hash,
                                 snapshot=snapshot,snapshot_hash=digest(snapshot),provider=settings.provider,model=settings.chat_model,
@@ -86,9 +87,26 @@ def create_report(data: ReportRequest,request: Request,response: Response,idempo
         report.status='awaiting_review'
     except Exception as error:
         report.status='failed'
-        report.error_code='dependency_unavailable' if isinstance(error,DependencyUnavailable) else 'provider_failure' if isinstance(error,ProviderError) else 'invalid_or_failed_report'
+        status_code=502
+        headers=None
+        detail={}
+        if isinstance(error,DependencyUnavailable):
+            report.error_code='dependency_unavailable'
+            status_code=503
+        elif isinstance(error,ProviderError):
+            report.error_code=error.code
+            if error.code=='rate_limited':
+                status_code=429
+                if error.retry_after is not None:
+                    detail['retry_after_seconds']=error.retry_after
+                    headers={'Retry-After':str(error.retry_after)}
+        elif isinstance(error,InvalidCrewReport):
+            report.error_code=error.code
+        else:
+            report.error_code='invalid_or_failed_report'
+        logging.getLogger(__name__).warning('Administrative report %s failed (%s; %s)',report.id,report.error_code,type(error).__name__)
         commit(db)
-        raise HTTPException(503 if isinstance(error,DependencyUnavailable) else 502,{'report_id':report.id,'code':report.error_code}) from None
+        raise HTTPException(status_code,detail|{'report_id':report.id,'code':report.error_code},headers=headers) from None
     commit(db)
     return report
 
