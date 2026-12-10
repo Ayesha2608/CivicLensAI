@@ -211,3 +211,32 @@ def test_crew_report_parser_accepts_executor_wrapper_but_requires_exact_metrics(
     with pytest.raises(InvalidCrewReport) as error:
         validate_report(parsed,{'metrics':{'incidents.total':4}})
     assert error.value.code=='report_metric_mismatch'
+
+
+@pytest.mark.parametrize('mode',['recover','bad_count','no_usable_prose'])
+def test_corrected_report_only_omits_numeric_prose(mode):
+    from app.administration.intelligence import InvalidCrewReport,validate_report
+
+    snapshot={'metrics':{'incidents.total':3}}
+    content={
+        'summary':'Three incidents were recorded.',
+        'findings':[{'metric':'incidents.total','value':3,'interpretation':'3 recorded incidents.'}],
+        'recommendations':['Check incident records.','Increase staffing by 50%.'],
+        'limitations':['Statuses may change after capture.','The first day is included.'],
+    }
+    if mode=='bad_count':
+        content['findings'][0]['value']=4
+        with pytest.raises(InvalidCrewReport,match='exact metric keys'):
+            validate_report(content,snapshot,omit_numeric_prose=True)
+    elif mode=='no_usable_prose':
+        content['recommendations']=['Increase staffing by 50%.']
+        content['limitations']=['The first day is included.']
+        with pytest.raises(InvalidCrewReport,match='Numeric claims'):
+            validate_report(content,snapshot,omit_numeric_prose=True)
+    else:
+        result=validate_report(content,snapshot,omit_numeric_prose=True)
+        assert result['summary']=='The findings show recorded activity for the selected reporting period.'
+        assert result['findings']==[{'metric':'incidents.total','value':3,
+                                     'interpretation':'The value is the recorded count for this metric.'}]
+        assert result['recommendations']==['Check incident records.']
+        assert result['limitations']==['Statuses may change after capture.']

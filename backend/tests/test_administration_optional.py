@@ -43,5 +43,8 @@ def test_report_correction_is_bounded_and_still_validates(tmp_path,monkeypatch):
     assert run_crew({'metrics':{'incidents.total':0}},provider)['summary']=='No recorded activity'
     assert provider.calls==3
     provider=Provider();provider.repair=False
-    with pytest.raises(ValueError):run_crew({'metrics':{'incidents.total':0}},provider)
+    result=run_crew({'metrics':{'incidents.total':0}},provider)
+    assert result['summary']=='The findings show recorded activity for the selected reporting period.'
+    assert result['findings'][0]['value']==0
+    assert result['limitations']==['Counts do not establish causes']
     assert provider.calls==3
